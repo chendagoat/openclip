@@ -106,7 +106,12 @@ jobs:
         with: { name: openclip-linux, path: target/release/bundle/linux/*, retention-days: 30 }
 
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon and Intel. Each builds for its own kind.
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -116,7 +121,7 @@ jobs:
       - name: Build the disk image
         run: ./scripts/build-mac.sh
       - uses: actions/upload-artifact@v4
-        with: { name: openclip-mac, path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
+        with: { name: 'openclip-mac-${{ runner.arch }}', path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
       - run: cargo test --workspace --release --locked --no-fail-fast
         env:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
