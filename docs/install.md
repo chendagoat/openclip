@@ -7,9 +7,9 @@ there yet, you can [build one yourself](building.md).
 
 ## Windows
 
-Run `openclip_<version>_x64-setup.exe`. It installs for you alone, so Windows doesn't ask for an
-administrator. The installer isn't signed yet, so Windows may say it doesn't recognize it. Choose **More
-info**, then **Run anyway**.
+Run `openclip-windows-x64-setup.exe`, which is for 64-bit (x64) Windows 10 and 11. It installs for you
+alone, so Windows doesn't ask for an administrator. The installer isn't signed yet, so Windows may say it doesn't
+recognize it. Choose **More info**, then **Run anyway**.
 
 To update, run the newer installer. It replaces the app and nothing else, because your things live elsewhere:
 

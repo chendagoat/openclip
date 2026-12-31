@@ -64,5 +64,6 @@ Each says what to install first if something is missing, and prints where the re
 
 1. Change `version` in the top `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and commit both.
 2. Push a tag with the same number, such as `v0.2.0`. GitHub builds and tests every installer and makes a
-   draft release.
+   draft release. The Mac app is left out if its tests fail. The Windows installer always gets the same name
+   there, which the download button in the README relies on.
 3. Read the draft on GitHub and publish it. From then on, openclip tells people about it.

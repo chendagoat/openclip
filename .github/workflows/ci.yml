@@ -142,7 +142,10 @@ jobs:
   # Pushing a tag such as v0.2.0 prepares a release with every installer. It stays a draft until
   # someone publishes it on GitHub, and only then does openclip tell people about it.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # The Mac app joins once its own tests pass. Windows and Linux don't wait for a fix there.
+    if: >-
+      always() && startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.linux-packages.result == 'success'
     needs: [linux, windows, linux-packages, macos]
     runs-on: ubuntu-24.04
     permissions:
@@ -152,5 +155,10 @@ jobs:
       - name: Check that the tag matches the version in Cargo.toml
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - uses: actions/download-artifact@v4
-        with: { path: installers, merge-multiple: true }
+        with: { path: installers, merge-multiple: true, pattern: 'openclip-[sl]*' }
+      - uses: actions/download-artifact@v4
+        if: needs.macos.result == 'success'
+        with: { path: installers, merge-multiple: true, pattern: 'openclip-mac-*' }
+      # The same name every time, so the download button in the README always gets the latest version.
+      - run: mv installers/openclip_*_x64-setup.exe installers/openclip-windows-x64-setup.exe
       - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes installers/*

@@ -9,6 +9,10 @@
 Free, open source game clipping for Windows, Linux and macOS.<br>
 No account, no ads, no uploads.
 
+<a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe"><img src="docs/images/download-windows-x64.svg" height="58" alt="Download for Windows, x64"></a>
+
+<sub>Windows 10 and 11, 64-bit (x64). <a href="#install">Other systems</a></sub>
+
 [Install](#install) · [What works where](#what-works-where) · [Build it](docs/building.md) · [Report a problem](https://github.com/chendagoat/openclip/issues)
 
 </div>
@@ -35,12 +39,14 @@ openclip sits in the tray and holds the last moments of play in memory. When som
 ## Install
 
 > [!NOTE]
-> openclip is an early version, and the first release isn't out yet. When it is, the installers will be on the
-> [releases page](https://github.com/chendagoat/openclip/releases). Until then, you can [build it yourself](docs/building.md).
+> openclip is an early version. The Mac app isn't ready yet, so for now you can [build it yourself](docs/building.md).
+
+The Windows button above always gets the latest version. Everything else is on the
+[releases page](https://github.com/chendagoat/openclip/releases/latest).
 
 | | File | Good to know |
 |---|---|---|
-| **Windows** 10 and 11 | `.exe` installer | Not signed yet. If Windows doesn't recognize it, choose **More info**, then **Run anyway**. |
+| **Windows** 10 and 11, x64 | [`openclip-windows-x64-setup.exe`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe) | Not signed yet. If Windows doesn't recognize it, choose **More info**, then **Run anyway**. |
 | **Ubuntu** 24.04 | `.deb` | You don't need OBS Studio. |
 | **Other Linux**, 2024 or later | `.AppImage` | Make it executable and run it. |
 | **macOS** 13 and later | `.dmg` | Still being tested. Not signed yet, so macOS asks you to allow it. |
