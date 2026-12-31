@@ -21,7 +21,7 @@ fn brightest(path: &Path) -> u8 {
     out.stdout.into_iter().max().expect("a frame")
 }
 
-/// The app does this through its window library; a test program has to do it itself.
+/// Without this, Windows gives OBS a black screen. The app's window library does it for the app.
 #[cfg(windows)]
 fn see_real_pixels() {
     #[link(name = "user32")]
@@ -39,9 +39,7 @@ fn see_real_pixels() {
 fn records_clips_and_sessions() {
     env_logger::init();
     #[cfg(windows)]
-    if std::env::var_os("OPENCLIP_TEST_DPI").is_some() {
-        see_real_pixels();
-    }
+    see_real_pixels();
     let dir = tempfile::tempdir().unwrap();
     let config = |settings| RecorderConfig {
         settings,

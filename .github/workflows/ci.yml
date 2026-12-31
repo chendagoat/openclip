@@ -74,21 +74,14 @@ jobs:
           npm --prefix ui run build
       - run: cargo test --workspace --release --locked
       - run: cargo build -p openclip --release --locked --features tauri/custom-protocol
-      - name: Look at the desktop
-        shell: bash
-        run: |
-          ffmpeg -loglevel error -f gdigrab -i desktop -frames:v 1 desktop.png
-          ffmpeg -hide_banner -i desktop.png -vf signalstats,metadata=print -f null - 2>&1 | grep -E 'Video:|YMAX|YAVG'
-      - name: Record a screen, unaware of DPI
-        continue-on-error: true
-        env: { RUST_LOG: info }
-        run: cargo test -p openclip-engine --test record --release --locked -- --ignored --nocapture
       - name: Record a screen
-        env: { RUST_LOG: info, OPENCLIP_TEST_DPI: 1 }
         run: cargo test -p openclip-engine --test record --release --locked -- --ignored --nocapture
       - name: Put the app together
         shell: bash
         run: bash scripts/package-windows.sh target/release openclip
+      - name: Save a clip with the finished app
+        shell: bash
+        run: bash scripts/try-windows.sh openclip
       - uses: actions/upload-artifact@v4
         with: { name: openclip-windows, path: openclip, retention-days: 30 }
 
