@@ -76,6 +76,37 @@ jobs:
       - name: Record a screen
         run: cargo test -p openclip-engine --test record --release --locked -- --ignored --nocapture
 
+  linux-packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb pulseaudio patchelf dpkg-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libwayland-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libavdevice60 \
+            librist4 libsrt1.5-openssl libvpl2 libpipewire-0.3-0t64 libjansson4 libx264-164
+      - name: Build the packages
+        run: ./scripts/build-linux.sh
+      - name: Install the .deb and save a clip, then do the same with the AppImage
+        env: { APPIMAGE_EXTRACT_AND_RUN: 1 }
+        run: |
+          sudo apt-get install -y ./target/release/bundle/linux/*.deb
+          pulseaudio --start --exit-idle-time=-1
+          dbus-run-session -- xvfb-run -s "-screen 0 1280x720x24" bash -e -c '
+            ffplay -loglevel error -f lavfi -i testsrc=s=1280x720:r=30 &
+            sleep 2
+            ./scripts/try-package.sh /usr/bin/openclip
+            ./scripts/try-package.sh "$(echo "$PWD"/target/release/bundle/linux/*.AppImage)"'
+          sudo apt-get remove -y openclip
+          test ! -e /usr/lib/openclip
+      - uses: actions/upload-artifact@v4
+        with: { name: openclip-linux, path: target/release/bundle/linux/*, retention-days: 30 }
+
   macos:
     runs-on: macos-latest
     steps:
@@ -83,14 +114,18 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
-      - name: Get OBS and ffmpeg
+      - run: brew install simde ffmpeg dylibbundler
+      - name: Build the disk image
+        run: ./scripts/build-mac.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: openclip-mac, path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
+      - run: cargo test --workspace --release --locked --no-fail-fast
+        env:
+          DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
+      - name: Install the app and save a clip
         run: |
-          brew install simde ffmpeg
-          cargo install cargo-obs-build --version 3.0.0 --locked
-          cargo obs-build build --out-dir target/debug
-      - name: Window
-        run: |
-          npm --prefix ui ci
-          npm --prefix ui run build
-      - run: cargo test --workspace --locked
-      - run: cargo build -p openclip --locked --features tauri/custom-protocol
+          hdiutil attach -nobrowse -mountpoint /tmp/openclip target/release/bundle/dmg/*.dmg
+          ditto /tmp/openclip/openclip.app /Applications/openclip.app
+          hdiutil detach /tmp/openclip
+          ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip

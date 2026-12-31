@@ -36,6 +36,25 @@ What the installer does, all of it:
 
 It doesn't start openclip with Windows, and openclip records nothing until you turn the recorder on.
 
+## Install it on Linux
+
+- **Ubuntu 24.04 and what's based on it:** `sudo apt install ./openclip_<version>_amd64.deb`. It adds a menu
+  entry, and brings its own copy of OBS's recording parts, so you don't need OBS Studio.
+- **Other distributions:** make `openclip_<version>_x86_64.AppImage` executable and run it. Everything is
+  inside. It needs glibc 2.39 or later, which means a distribution from 2024 or later.
+
+To update, install the newer package or replace the AppImage. Clips are in `openclip` in your videos folder,
+settings in `~/.local/share/io.github.chendagoat.openclip`, and neither is touched.
+
+## Install it on a Mac
+
+Open `openclip_<version>_<arm64 or x86_64>.dmg` and drag openclip to Applications. It isn't signed with an
+Apple developer account, so the first time macOS refuses to open it: go to **System Settings**, **Privacy &
+Security**, and choose **Open Anyway**. macOS then asks whether openclip may record the screen.
+
+To update, replace the app. Clips are in `Movies/openclip`, settings in
+`~/Library/Application Support/io.github.chendagoat.openclip`, and neither is touched.
+
 ## What works where
 
 | | Records | Hotkeys |
@@ -48,9 +67,6 @@ It doesn't start openclip with Windows, and openclip records nothing until you t
 **Wayland:** programs can't listen for keys there. In your desktop's keyboard settings, add a shortcut
 that runs `openclip --save-clip`, and one that runs `openclip --toggle-session`.
 
-**Linux:** openclip uses the OBS Studio installed on your system. Its streaming plugin may download OBS's
-public list of streaming services when openclip starts. Nothing about you or your clips is sent.
-
 ## Build the Windows installer
 
 ```powershell
@@ -61,6 +77,15 @@ You need [Rust](https://rustup.rs), [Node](https://nodejs.org) 22 or later, and 
 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop
 development with C++". The script says so if one is missing. It downloads OBS and ffmpeg itself, and prints
 where the installer is. For a new version, change `version` in the top `Cargo.toml` first.
+
+## Build the Linux packages and the Mac disk image
+
+```sh
+scripts/build-linux.sh   # on Ubuntu 24.04
+scripts/build-mac.sh     # on a Mac
+```
+
+Each says what to install first if something is missing, and prints where the result is.
 
 ## Build it for development
 

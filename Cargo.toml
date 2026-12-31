@@ -19,5 +19,5 @@ chrono = { version = "0.4", features = ["serde"] }
 
 [profile.release]
 strip = "debuginfo"
-lto = true
+lto = "thin"
 codegen-units = 1

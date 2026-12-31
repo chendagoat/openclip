@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "category": "Video",
+    "macOS": { "minimumSystemVersion": "13.0", "infoPlist": "mac/Info.plist" }
+  }
+}

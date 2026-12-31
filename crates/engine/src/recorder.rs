@@ -428,8 +428,25 @@ fn leave_out_unused_plugins() {
     }
 }
 
-/// Elsewhere OBS ships next to openclip, which is where the bindings look.
-#[cfg(not(target_os = "linux"))]
+/// The Mac app is laid out like OBS's own, which is not where the bindings look.
+#[cfg(target_os = "macos")]
+fn startup_paths(_: &Path) -> Result<Option<StartupPaths>> {
+    let exe = std::env::current_exe()?;
+    let contents = exe.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
+    let data = contents.join("Frameworks/libobs.framework/Versions/A/Resources");
+    if !data.is_dir() {
+        return Ok(None); // not in an app, as while developing
+    }
+    let plugin = contents.join("PlugIns/%module%.plugin/Contents");
+    Ok(Some(StartupPaths::new(
+        obs_path(&data),
+        obs_path(&plugin.join("MacOS")),
+        obs_path(&plugin.join("Resources")),
+    )))
+}
+
+/// On Windows OBS ships next to openclip, which is where the bindings look.
+#[cfg(windows)]
 fn startup_paths(_: &Path) -> Result<Option<StartupPaths>> {
     Ok(None)
 }

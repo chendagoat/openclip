@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Runs a packaged openclip the way a person would and saves a clip with it (Linux and Mac):
+#
+#   scripts/try-package.sh <the installed openclip program>
+#
+# It writes to the real settings folder, so it only runs on a build server.
+set -euo pipefail
+[ -n "${CI:-}" ] || { echo 'This changes the openclip on this computer, so it only runs on a build server.' >&2; exit 1; }
+openclip=$1
+check=$(command -v ffmpeg) # to look at the clip; openclip has to find its own
+
+if [ "$(uname)" = Darwin ]; then
+  data="$HOME/Library/Application Support/io.github.chendagoat.openclip"
+else
+  data="${XDG_DATA_HOME:-$HOME/.local/share}/io.github.chendagoat.openclip"
+fi
+clips=$(mktemp -d)/clips
+log=$(mktemp)
+
+ok() { echo "ok: $1"; }
+fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; kill -- "-$pid" 2>/dev/null || true; exit 1; }
+# In a group of its own, because an AppImage is a program that starts another.
+set -m
+start() { "$openclip" >"$log" 2>&1 & pid=$!; }
+stop() { kill -- "-$pid"; wait "$pid" 2>/dev/null || true; }
+count() { find "$clips" -name '*.mp4' 2>/dev/null | wc -l | tr -d ' '; }
+
+# Only what the system itself puts on the path, so a file missing from the package is noticed.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+rm -rf "$data"
+mkdir -p "$data"
+settings() { echo "{\"recordings_dir\":\"$clips\",\"capture\":\"screen\",\"toured\":true,\"started\":$1}" >"$data/settings.json"; }
+
+settings false
+start
+sleep 12
+kill -0 "$pid" || fail 'it stays open'
+ok 'it opens'
+"$openclip" --save-clip || true
+sleep 3
+[ "$(count)" = 0 ] || fail 'nothing is recorded before someone turns the recorder on'
+ok 'nothing is recorded before someone turns the recorder on'
+stop
+
+settings true
+start
+for _ in $(seq 10); do
+  sleep 5
+  if [ "$(count)" != 0 ] && [ -f "$data/library.json" ]; then break; fi
+  "$openclip" --save-clip || true
+done
+[ "$(count)" != 0 ] || fail 'a clip is saved'
+sleep 3
+stop
+clip=$(find "$clips" -name '*.mp4' | head -1)
+problems=$("$check" -loglevel error -i "$clip" -f null - 2>&1) || true
+[ -z "$problems" ] || fail "the clip plays to the end ($problems)"
+ok 'a clip is saved and plays to the end'
+grep -q '"duration_ms": [1-9]' "$data/library.json" || fail 'it found its own ffmpeg'
+ok 'it found its own ffmpeg'
+brightest=$("$check" -loglevel error -ss 1 -i "$clip" -an -frames:v 1 \
+  -vf 'signalstats,metadata=print:file=-' -f null - | sed -n 's/.*YMAX=\([0-9]*\).*/\1/p' | tail -1)
+[ "${brightest:-0}" -gt 100 ] || fail "the clip shows a picture (brightest pixel ${brightest:-none})"
+ok "the clip shows a picture (brightest pixel $brightest)"
