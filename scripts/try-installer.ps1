@@ -103,6 +103,34 @@ $stats = & "$app\tools\ffmpeg.exe" -loglevel error -ss 1 -i $clip -an -frames:v 
 $brightest = [int](($stats | Select-String 'YMAX=(\d+)').Matches[0].Groups[1].Value)
 Check "the clip shows a picture (brightest pixel $brightest)" ($brightest -gt 100)
 
+Write-Host "`n== What it uses while recording"
+# openclip and the processes that draw its window.
+function Family {
+    $all = Get-CimInstance Win32_Process
+    $ids = @($all | Where-Object Name -eq 'openclip.exe' | ForEach-Object ProcessId)
+    do {
+        $count = $ids.Count
+        $ids += @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object ProcessId)
+    } while ($ids.Count -gt $count)
+    Get-Process -Id $ids -ErrorAction SilentlyContinue
+}
+function Report($state) {
+    $cpu = { (Family | Measure-Object CPU -Sum).Sum }
+    $start = & $cpu
+    Start-Sleep 15
+    $percent = [math]::Round(((& $cpu) - $start) / 15 * 100)
+    $family = @(Family)
+    $memory = [math]::Round(($family | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB)
+    Write-Host "${state}: $($family.Count) processes, $memory MB of memory, $percent% of one processor core"
+}
+$disk = [math]::Round((Get-ChildItem -Recurse -File $app | Measure-Object Length -Sum).Sum / 1MB)
+Write-Host "Installed size: $disk MB"
+Report 'Window open'
+Get-Process openclip | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+WaitFor 'closing the window ends everything that drew it' { -not (Family | Where-Object Name -eq 'msedgewebview2') }
+Check 'openclip keeps recording' (Get-Process openclip -ErrorAction SilentlyContinue)
+Report 'Window closed'
+
 Write-Host "`n== Update while it runs"
 # The worst place to keep a clip, and the test of a careful uninstaller.
 Copy-Item $clip "$app\my own clip.mp4"

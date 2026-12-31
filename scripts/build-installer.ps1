@@ -2,8 +2,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 #
-# Downloads are kept in target\, so later runs are quicker. Delete target\downloads to get a
-# newer ffmpeg.
+# Downloads are kept in target\, so later runs are quicker. They're always the same versions, so
+# the same source gives the same installer.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # The progress bar makes downloads crawl.
 Set-Location (Split-Path $PSScriptRoot)
@@ -37,11 +37,13 @@ Run cargo obs-build build --out-dir target/release
 
 Step 'Getting ffmpeg'
 New-Item -ItemType Directory -Force target\downloads | Out-Null
-$ffmpegZip = 'target\downloads\ffmpeg.zip'
+$ffmpegZip = 'target\downloads\ffmpeg-7.1.1.zip'
+$ffmpegHash = '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4'
 if (-not (Test-Path $ffmpegZip)) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -UseBasicParsing -OutFile "$ffmpegZip.part" `
-        'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+        'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip'
+    if ((Get-FileHash "$ffmpegZip.part").Hash -ne $ffmpegHash) { throw 'The ffmpeg download is not the expected file.' }
     Move-Item "$ffmpegZip.part" $ffmpegZip
 }
 
@@ -51,7 +53,9 @@ $to = 'target\installer'
 if (Test-Path $to) { Remove-Item -Recurse $to }
 New-Item -ItemType Directory -Force "$to\obs-plugins\64bit", "$to\data\obs-plugins", "$to\tools" | Out-Null
 
-Get-ChildItem "$from\*" -File -Include '*.dll', 'obs-*.exe' | Copy-Item -Destination $to
+# Left out: what only OBS's scripts, WebRTC streaming and OpenGL drawing use.
+Get-ChildItem "$from\*" -File -Include '*.dll', 'obs-*.exe' -Exclude 'lua51.dll', 'datachannel.dll', 'libobs-opengl.dll' |
+    Copy-Item -Destination $to
 Copy-Item -Recurse "$from\data\libobs" "$to\data"
 # The rest of OBS's plugins are left out: they add hundreds of megabytes, and one of them contacts
 # obsproject.com.
@@ -61,6 +65,9 @@ foreach ($plugin in 'win-capture', 'win-wasapi', 'obs-ffmpeg', 'obs-x264', 'obs-
         Copy-Item -Recurse "$from\data\obs-plugins\$plugin" "$to\data\obs-plugins"
     }
 }
+
+# Notes for debugging OBS itself.
+Get-ChildItem -Recurse $to -Filter *.pdb | Remove-Item
 
 # Away from openclip.exe, so nobody opens it by mistake and gets a command window.
 Add-Type -AssemblyName System.IO.Compression.FileSystem

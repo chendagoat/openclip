@@ -12,7 +12,7 @@ use libobs_wrapper::{
         ObsData, ObsDataSetters,
     },
     encoders::{audio::ObsAudioEncoder, video::ObsVideoEncoder},
-    enums::{ObsBoundsType, ObsLogLevel},
+    enums::{ObsBoundsType, ObsLogLevel, ObsScaleType},
     graphics::Vec2,
     logger::ObsLogger,
     scenes::{ObsSceneRef, ObsTransformInfoBuilder, SceneItemTrait},
@@ -292,6 +292,9 @@ impl ObsRecorder {
             data.set_string("multipass", "disabled")?;
             data.set_bool("adaptive_quantization", false)?;
             data.set_bool("lookahead", false)?;
+        } else if encoder.id().contains("amf") {
+            // OBS's usual "quality" keeps the encoder of an AMD card busy most of the time.
+            data.set_string("preset", "speed")?;
         }
         let video = self.context.create_video_encoder(encoder, "video", Some(data))?;
         self.replay.update_settings(self.replay_settings()?)?;
@@ -373,6 +376,8 @@ fn video_info(settings: &Settings, screen: &Screen) -> ObsVideoInfo {
         .base_height(height)
         .output_width(out_width)
         .output_height(out_height)
+        // OBS's own default. The one in the bindings, Lanczos, reads twice as many pixels.
+        .scale_type(ObsScaleType::Bicubic)
         .build()
 }
 

@@ -136,6 +136,8 @@ pub(crate) fn video(system: System, settings: &Settings, screen: &Screen) -> Sou
     match (system, settings.capture) {
         (System::Windows, CaptureMode::Game) => Source::new("game_capture", "Game")
             .set("capture_mode", Value::Str("any_fullscreen".into()))
+            // A game at 240 frames a second doesn't have to hand over the ones nobody records.
+            .set("limit_framerate", Value::Bool(true))
             .set("capture_cursor", Value::Bool(true)),
         (System::Windows, CaptureMode::Screen) => Source::new("monitor_capture", "Screen")
             .set("monitor_id", Value::Str(screen.name.clone())),
