@@ -46,7 +46,7 @@
     color: var(--amber);
   }
   button:active {
-    transform: scale(0.9);
+    transform: scale(0.98);
   }
   .on {
     color: var(--amber);

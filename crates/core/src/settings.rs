@@ -29,8 +29,10 @@ pub struct Settings {
     /// 0 means no limit.
     pub storage_limit_gb: u32,
     pub start_buffer_on_launch: bool,
-    /// The first screen has been answered. Until then nothing records by itself.
-    pub welcomed: bool,
+    /// Someone has turned the recorder on before. Until then it never starts by itself.
+    pub started: bool,
+    /// The tour has been shown, so it doesn't open by itself again.
+    pub toured: bool,
     /// Lets Wayland reuse the screen picked last time instead of asking again.
     pub wayland_token: Option<String>,
 }
@@ -50,7 +52,8 @@ impl Default for Settings {
             session_hotkey: "F9".into(),
             storage_limit_gb: 50,
             start_buffer_on_launch: true,
-            welcomed: false,
+            started: false,
+            toured: false,
             wayland_token: None,
         }
     }
@@ -77,7 +80,7 @@ impl Settings {
 
     /// Whether to record as soon as openclip opens.
     pub fn starts_by_itself(&self) -> bool {
-        self.welcomed && self.start_buffer_on_launch
+        self.started && self.start_buffer_on_launch
     }
 
     pub fn storage_limit_bytes(&self) -> Option<u64> {
@@ -140,10 +143,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_records_by_itself_before_the_first_screen_is_answered() {
+    fn nothing_records_by_itself_until_someone_starts_it() {
         let mut s = Settings::default();
         assert!(!s.starts_by_itself());
-        s.welcomed = true;
+        s.started = true;
         assert!(s.starts_by_itself());
         s.start_buffer_on_launch = false;
         assert!(!s.starts_by_itself());

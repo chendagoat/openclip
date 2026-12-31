@@ -12,8 +12,9 @@
   interface Props {
     snap: Snapshot;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
+    onreplay: () => void;
   }
-  let { snap, attempt }: Props = $props();
+  let { snap, attempt, onreplay }: Props = $props();
   const s = $derived(snap.settings);
   let listening = $state<"clip_hotkey" | "session_hotkey">();
   const effect = $derived(effects(s, snap.total_bytes));
@@ -131,12 +132,14 @@
   <div>
     {#if snap.windows}
       {#snippet what()}
-        <Choice
-          label="What to record"
-          value={s.capture}
-          options={[["game", "Fullscreen game"], ["screen", "Whole screen"]]}
-          onchange={(capture) => set({ capture })}
-        />
+        <span class="spot" data-tour="capture">
+          <Choice
+            label="What to record"
+            value={s.capture}
+            options={[["game", "Fullscreen game"], ["screen", "Whole screen"]]}
+            onchange={(capture) => set({ capture })}
+          />
+        </span>
       {/snippet}
       {@render row("What to record", effect.capture, what)}
     {/if}
@@ -235,6 +238,16 @@
   </div>
 </section>
 
+<section class="settle" style:--i={6}>
+  <h2>Help</h2>
+  <div>
+    {#snippet tour()}
+      <button class="button" onclick={onreplay}>Replay tour</button>
+    {/snippet}
+    {@render row("Tour", "Points out each button again, one at a time.", tour)}
+  </div>
+</section>
+
 {#if snap.status.encoder}
   <p class="mono muted encoder">Encoder {snap.status.encoder}</p>
 {/if}
@@ -285,6 +298,9 @@
     font-size: 13px;
     line-height: 1.5;
     animation: settle-in 420ms var(--settle);
+  }
+  .spot {
+    display: inline-block;
   }
   .ask {
     max-width: 440px;

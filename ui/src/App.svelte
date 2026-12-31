@@ -9,7 +9,7 @@
   import Player from "./Player.svelte";
   import Recorder from "./Recorder.svelte";
   import SettingsPage from "./SettingsPage.svelte";
-  import Welcome from "./Welcome.svelte";
+  import Tour from "./Tour.svelte";
 
   type Shelf = "all" | "clip" | "session" | "favorite";
   const shelves: { id: Shelf; name: string; empty: string }[] = [
@@ -27,6 +27,7 @@
   let view = $state<Shelf | "settings">("all");
   let openId = $state<number>();
   let cuts = $state(0);
+  let touring = $state(false);
   let main = $state<HTMLElement>();
   let toast = $state<{ text: string; note?: string; bad?: boolean; watch?: number }>();
   let toastTimer: ReturnType<typeof setTimeout>;
@@ -74,13 +75,21 @@
     }
   }
 
+  /** The tour opens by itself once, however it ends. */
+  async function firstLaunch() {
+    await refresh();
+    if (!snap || snap.settings.toured) return;
+    touring = true;
+    attempt(() => api.updateSettings({ ...$state.snapshot(snap!.settings), toured: true }));
+  }
+
   function watch(id: number) {
     toast = undefined;
     openId = id;
   }
 
   onMount(() => {
-    refresh();
+    firstLaunch();
     const stops = [
       listen("changed", refresh),
       listen<Recording>("saved", ({ payload: r }) => {
@@ -99,22 +108,21 @@
   });
 </script>
 
-{#if snap && !snap.settings.welcomed}
-  <Welcome {snap} {attempt} />
-{:else if snap}
+{#if snap}
   <div class="app">
     <aside>
       <p class="name">openclip</p>
       <Recorder {snap} {cuts} {attempt} />
       <nav aria-label="Library">
         {#each shelves as { id, name }}
-          <button aria-current={view === id ? "page" : undefined} onclick={() => show(id)}>
+          <button data-tour={`shelf-${id}`} aria-current={view === id ? "page" : undefined} onclick={() => show(id)}>
             {name}
             <span class="mono">{recordings.filter((r) => on(id, r)).length}</span>
           </button>
         {/each}
         <button
           class="apart"
+          data-tour="settings"
           aria-current={view === "settings" ? "page" : undefined}
           onclick={() => show("settings")}>Settings</button
         >
@@ -153,7 +161,14 @@
 
       {#key view}
         {#if !shelf}
-          <SettingsPage {snap} {attempt} />
+          <SettingsPage
+            {snap}
+            {attempt}
+            onreplay={() => {
+              show("all");
+              touring = true;
+            }}
+          />
         {:else}
           <header class="settle">
             <h1>{shelf.name}</h1>
@@ -227,6 +242,10 @@
       />
     {/key}
   {/if}
+{/if}
+
+{#if touring && snap}
+  <Tour {snap} {cuts} {view} onshow={show} onclose={() => (touring = false)} />
 {/if}
 
 {#if toast}

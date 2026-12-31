@@ -68,13 +68,13 @@ WaitFor 'its window opens from the Start menu' { Window }
 Start-Sleep 8
 Start-Process "$app\openclip.exe" '--save-clip'
 Start-Sleep 4
-Check 'nothing is recorded before the first screen is answered' (-not (Clips))
+Check 'nothing is recorded before someone turns the recorder on' (-not (Clips))
 Stop-Process -Name openclip
 Start-Sleep 1
 
 Write-Host "`n== Save a clip"
 New-Item -ItemType Directory -Force $data | Out-Null
-[IO.File]::WriteAllText("$data\settings.json", '{"capture":"screen","welcomed":true,"buffer_seconds":45}')
+[IO.File]::WriteAllText("$data\settings.json", '{"capture":"screen","started":true,"toured":true,"buffer_seconds":45}')
 Start-Process $desktop
 WaitFor 'its window opens from the desktop' { Window }
 Start-Sleep 12

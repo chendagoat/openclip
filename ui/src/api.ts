@@ -23,7 +23,8 @@ export interface Settings {
   session_hotkey: string;
   storage_limit_gb: number;
   start_buffer_on_launch: boolean;
-  welcomed: boolean;
+  started: boolean;
+  toured: boolean;
   wayland_token: string | null;
 }
 

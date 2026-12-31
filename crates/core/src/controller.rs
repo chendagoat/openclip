@@ -73,9 +73,9 @@ impl Controller {
                 log::warn!("could not look for recordings in {}: {e}", dir.display());
             }
         }
-        // Someone with recordings already knows their way around.
+        // Recordings mean that someone turned the recorder on, even before this was kept track of.
         if !lock(&this.library).list().is_empty() {
-            lock(&this.settings).welcomed = true;
+            lock(&this.settings).started = true;
         }
         Ok(this)
     }
@@ -115,7 +115,13 @@ impl Controller {
             status.restart_needed = false;
             status.encoder = r.encoder();
             Ok(())
-        })
+        })?;
+        let mut settings = lock(&self.settings);
+        if !settings.started {
+            settings.started = true;
+            settings.save(&self.data_dir.join("settings.json"))?;
+        }
+        Ok(())
     }
 
     /// Stops recording. A running session is kept and returned.
@@ -158,7 +164,9 @@ impl Controller {
     /// Saves the settings. The recorder restarts if they change how it records, except during a
     /// session: that carries on, and they apply the next time the recorder starts.
     pub fn update_settings(&self, new: Settings) -> Result<Settings> {
-        let new = new.sanitized();
+        let mut new = new.sanitized();
+        // The window may not have heard yet that the recorder was started.
+        new.started |= self.settings().started;
         new.save(&self.data_dir.join("settings.json"))?;
         let old = std::mem::replace(&mut *lock(&self.settings), new.clone());
         self.enforce_limit();
@@ -451,13 +459,19 @@ mod tests {
     }
 
     #[test]
-    fn the_first_screen_is_only_for_an_empty_library() {
+    fn remembers_that_someone_started_the_recorder() {
         let (dir, c, _) = controller();
-        assert!(!c.settings().welcomed);
+        let before = c.settings();
+        assert!(!before.started);
         c.start().unwrap();
+        c.update_settings(before).unwrap();
+        let reopen = || Controller::open(&dir.path().join("data"), dir.path()).unwrap();
+        assert!(reopen().settings().started);
+
+        // From before this was kept track of: a library, but no word of it in the settings.
         c.save_clip().unwrap();
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
-        assert!(c.settings().welcomed);
+        std::fs::remove_file(dir.path().join("data/settings.json")).unwrap();
+        assert!(reopen().settings().started);
     }
 
     #[test]

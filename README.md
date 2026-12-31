@@ -32,8 +32,7 @@ What the installer does, all of it:
 - Adds a Start menu shortcut, an entry under Installed apps, and a desktop shortcut if you leave that ticked.
 - Downloads WebView2 from Microsoft, only if Windows doesn't have it already. It says so when it does.
 
-It doesn't start openclip with Windows, and openclip records nothing until you start the recorder on its first
-screen.
+It doesn't start openclip with Windows, and openclip records nothing until you turn the recorder on.
 
 ## What works where
 

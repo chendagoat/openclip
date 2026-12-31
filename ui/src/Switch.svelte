@@ -32,6 +32,7 @@
     transition:
       background-color 250ms var(--settle),
       border-color 250ms var(--settle),
+      transform 200ms var(--settle),
       outline-color 250ms var(--settle),
       outline-offset 250ms var(--settle);
   }
@@ -54,6 +55,9 @@
       background-color 250ms var(--settle);
   }
   /* The knob gives a little under the finger. */
+  button:active:not(:disabled) {
+    transform: scale(0.98);
+  }
   button:active:not(:disabled) i {
     width: 22px;
   }

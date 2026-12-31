@@ -47,7 +47,7 @@
 </script>
 
 <section class="lit" aria-label="Recorder" {@attach glow}>
-  <div class="head">
+  <div class="head" data-tour="recorder">
     <h2>Recorder</h2>
     <Switch
       label="Recorder"
@@ -72,6 +72,7 @@
 
   <button
     class="button main save"
+    data-tour="save"
     disabled={!s.buffering || !!busy}
     onclick={() => press("save", api.saveClip)}
   >
@@ -80,6 +81,7 @@
   </button>
   <button
     class={["button session", { running: s.session }]}
+    data-tour="session"
     disabled={!s.ready || !!busy}
     onclick={() => press("session", api.toggleSession)}
   >
