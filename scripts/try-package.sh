@@ -47,6 +47,7 @@ count() { find "$clips" -name '*.mp4' 2>/dev/null | wc -l | tr -d ' '; }
 
 # Only what the system itself puts on the path, so a file missing from the package is noticed.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export RUST_LOG=info
 
 rm -rf "$data"
 mkdir -p "$data"
@@ -80,7 +81,18 @@ problems=$("$check" -loglevel error -i "$clip" -f null - 2>&1) || true
 ok 'a clip is saved and plays to the end'
 grep -q '"duration_ms": [1-9]' "$data/library.json" || fail 'it found its own ffmpeg'
 ok 'it found its own ffmpeg'
-brightest=$("$check" -loglevel error -ss 1 -i "$clip" -an -frames:v 1 \
-  -vf 'signalstats,metadata=print:file=-' -f null - | sed -n 's/.*YMAX=\([0-9]*\).*/\1/p' | tail -1)
-[ "${brightest:-0}" -gt 100 ] || fail "the clip shows a picture (brightest pixel ${brightest:-none})"
-ok "the clip shows a picture (brightest pixel $brightest)"
+# The brightest pixel of every second, because recording a screen can take a moment to begin.
+brightness() {
+  "$check" -loglevel error -i "$1" -an -vf 'fps=1,signalstats,metadata=print:file=-' -f null - |
+    sed -n 's/.*YMAX=\([0-9]*\).*/\1/p'
+}
+seconds=$(brightness "$clip" | tr '\n' ' ')
+brightest=$(brightness "$clip" | sort -n | tail -1)
+if [ "${brightest:-0}" -le 100 ] && [ "$(uname)" = Darwin ]; then
+  echo '-- what this Mac shows and allows:'
+  screencapture -x "$clips/screen.png" && echo "its own screenshot: $(brightness "$clips/screen.png")"
+  sqlite3 '/Library/Application Support/com.apple.TCC/TCC.db' \
+    "select client, auth_value from access where service = 'kTCCServiceScreenCapture'" || true
+fi
+[ "${brightest:-0}" -gt 100 ] || fail "the clip shows a picture (brightest pixel each second: $seconds)"
+ok "the clip shows a picture (brightest pixel each second: $seconds)"

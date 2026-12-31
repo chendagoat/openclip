@@ -117,8 +117,10 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
       - run: brew install simde nasm pkgconf
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: downloads
         with:
           path: target/downloads
           key: mac-downloads-${{ runner.arch }}-${{ hashFiles('scripts/build-mac.sh') }}
@@ -126,6 +128,11 @@ jobs:
         run: echo "$PWD/target/mac/openclip.app/Contents/MacOS" >> "$GITHUB_PATH"
       - name: Build the disk image
         run: ./scripts/build-mac.sh
+      - uses: actions/cache/save@v4
+        if: steps.downloads.outputs.cache-hit != 'true'
+        with:
+          path: target/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with: { name: 'openclip-mac-${{ runner.arch }}', path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
       - name: Install the app and save a clip
