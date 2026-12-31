@@ -55,7 +55,8 @@ impl System {
 pub(crate) struct Screen {
     pub width: u32,
     pub height: u32,
-    /// Its place in the system's list of displays, and the system's name for it.
+    /// Its place in the system's list of displays, and what the system calls it (on the Mac, its
+    /// UUID).
     pub index: i64,
     pub name: String,
 }
@@ -78,7 +79,53 @@ impl Screen {
             width: pixels(d.width),
             height: pixels(d.height),
             index: index as i64,
+            #[cfg(not(target_os = "macos"))]
             name: d.name.clone(),
+            #[cfg(target_os = "macos")]
+            name: mac::display_uuid(d.id).unwrap_or_default(),
+        }
+    }
+}
+
+/// OBS on the Mac knows displays by an id that the usual libraries don't offer.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{c_char, c_void, CStr};
+
+    #[link(name = "ColorSync", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFUUIDCreateString(allocator: *const c_void, uuid: *const c_void) -> *const c_void;
+        fn CFStringGetCString(
+            string: *const c_void,
+            buffer: *mut c_char,
+            size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+
+    pub fn display_uuid(display: u32) -> Option<String> {
+        // SAFETY: documented calls. Both objects are checked, used and released once, and the
+        // buffer is bigger than the 36 letters of a UUID.
+        unsafe {
+            let uuid = CGDisplayCreateUUIDFromDisplayID(display);
+            if uuid.is_null() {
+                return None;
+            }
+            let string = CFUUIDCreateString(std::ptr::null(), uuid);
+            CFRelease(uuid);
+            if string.is_null() {
+                return None;
+            }
+            let mut buffer = [0 as c_char; 64];
+            let ok = CFStringGetCString(string, buffer.as_mut_ptr(), 64, UTF8) != 0;
+            CFRelease(string);
+            ok.then(|| CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned())
         }
     }
 }
@@ -93,7 +140,10 @@ pub(crate) fn video(system: System, settings: &Settings, screen: &Screen) -> Sou
         (System::Windows, CaptureMode::Screen) => Source::new("monitor_capture", "Screen")
             .set("monitor_id", Value::Str(screen.name.clone())),
         (System::MacOs, _) => {
-            Source::new("screen_capture", "Screen").set("show_cursor", Value::Bool(true))
+            // Without a screen to record, or with OBS's own guess at one, clips come out black.
+            Source::new("screen_capture", "Screen")
+                .set("display_uuid", Value::Str(screen.name.clone()))
+                .set("show_cursor", Value::Bool(true))
         }
         (System::X11, _) => Source::new("xshm_input", "Screen")
             .set("screen", Value::Int(screen.index))
