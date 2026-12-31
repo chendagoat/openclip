@@ -428,21 +428,19 @@ fn leave_out_unused_plugins() {
     }
 }
 
-/// The Mac app is laid out like OBS's own, which is not where the bindings look.
+/// The Mac app is laid out like OBS's own, so OBS finds its plugins by itself. Pointing the bindings
+/// there too would load them twice, and one of them crashes when that happens.
 #[cfg(target_os = "macos")]
-fn startup_paths(_: &Path) -> Result<Option<StartupPaths>> {
+fn startup_paths(own_dir: &Path) -> Result<Option<StartupPaths>> {
     let exe = std::env::current_exe()?;
     let contents = exe.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
     let data = contents.join("Frameworks/libobs.framework/Versions/A/Resources");
     if !data.is_dir() {
         return Ok(None); // not in an app, as while developing
     }
-    let plugin = contents.join("PlugIns/%module%.plugin/Contents");
-    Ok(Some(StartupPaths::new(
-        obs_path(&data),
-        obs_path(&plugin.join("MacOS")),
-        obs_path(&plugin.join("Resources")),
-    )))
+    let extra = own_dir.join("extra");
+    std::fs::create_dir_all(&extra)?;
+    Ok(Some(StartupPaths::new(obs_path(&data), obs_path(&extra), obs_path(&extra))))
 }
 
 /// On Windows OBS ships next to openclip, which is where the bindings look.
