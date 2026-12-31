@@ -279,7 +279,8 @@ impl ObsRecorder {
         data.set_string("directory", obs_path(&self.config.recordings_dir).build())?;
         data.set_string("format", "Clip %CCYY-%MM-%DD %hh-%mm-%ss")?;
         data.set_string("extension", "mp4")?;
-        data.set_string("muxer_settings", "movflags=+faststart")?;
+        // No faststart: it reads the file back while OBS is still writing it, which garbles clips.
+        data.set_string("muxer_settings", "")?;
         data.set_bool("allow_spaces", true)?;
         Ok(data)
     }

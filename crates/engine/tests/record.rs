@@ -21,6 +21,17 @@ fn brightest(path: &Path) -> u8 {
     out.stdout.into_iter().max().expect("a frame")
 }
 
+/// Plays the whole file, because a garbled one can still have the right length and first frame.
+fn assert_intact(path: &Path) {
+    let out = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// Without this, Windows gives OBS a black screen. The app's window library does it for the app.
 #[cfg(windows)]
 fn see_real_pixels() {
@@ -75,10 +86,14 @@ fn records_clips_and_sessions() {
     let ms = ff.duration_ms(&session).unwrap();
     assert!((8_000..=12_000).contains(&ms), "session is {ms} ms");
     assert!(brightest(&session) > 100, "session is black");
+    assert_intact(&session);
+    assert_intact(&clip);
 
     // The buffer keeps going after a session, and new settings apply after a restart.
     sleep(Duration::from_secs(1));
-    assert_ne!(rec.save_clip().unwrap(), clip);
+    let second = rec.save_clip().unwrap();
+    assert_ne!(second, clip);
+    assert_intact(&second);
     rec.stop().unwrap();
     assert!(!rec.is_running());
     let changed = config(Settings { fps: 60, output_height: Some(360), ..settings });

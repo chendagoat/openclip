@@ -16,5 +16,7 @@ chrono.workspace = true
 libobs-simple = { version = "9.0.1", default-features = false }
 
 [dev-dependencies]
+# Waits for OBS to shut down when dropped. Without it a test can end first and crash on the way out.
+libobs-wrapper = { version = "10.0.2", default-features = false, features = ["__test_environment"] }
 tempfile.workspace = true
 env_logger = "0.11"
