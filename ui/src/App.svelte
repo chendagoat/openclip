@@ -383,6 +383,7 @@
   }
 
   main {
+    position: relative;
     padding: 24px 40px 64px;
     overflow-y: auto;
     scrollbar-gutter: stable;

@@ -39,6 +39,7 @@
     border-radius: 11px;
   }
   label {
+    position: relative;
     padding: 4px 12px;
     border-radius: 8px;
     color: var(--muted);

@@ -13,6 +13,7 @@ log.workspace = true
 chrono.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 libobs-simple = { version = "9.0.1", default-features = false }
 
 [dev-dependencies]

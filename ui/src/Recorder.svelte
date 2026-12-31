@@ -35,7 +35,12 @@
   $effect(() => {
     if (!s.buffering) return;
     now = Date.now();
-    const timer = setInterval(() => (now = Date.now()), 500);
+    // Once the strip is full, only a session still has a clock to show.
+    const full = (s.buffering_since_ms ?? now) + length;
+    const timer = setInterval(() => {
+      if (!document.hidden) now = Date.now();
+      if (!s.session && now >= full) clearInterval(timer);
+    }, 500);
     return () => clearInterval(timer);
   });
 

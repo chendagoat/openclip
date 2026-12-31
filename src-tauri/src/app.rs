@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -85,10 +86,22 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window leaves openclip recording in the tray.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            let app = window.app_handle();
+            match event {
+                // Closing the window leaves openclip recording in the tray, and frees everything
+                // the window used. While it waits for a copy for Discord it is only hidden.
+                WindowEvent::CloseRequested { api, .. } => {
+                    if app.state::<AppState>().shrinking.lock().unwrap().is_some() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        if let Some(view) = app.get_webview_window("main") {
+                            let _ = view.eval("document.querySelector('video')?.pause()");
+                        }
+                    }
+                }
+                // It may have paused the hotkeys to listen for a new one.
+                WindowEvent::Destroyed => hotkeys::register(app),
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
@@ -99,6 +112,13 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 if let Some(cancel) = &*state.shrinking.lock().unwrap() {
                     cancel.cancel();
+                }
+                // Gives it a moment to clean up after itself.
+                for _ in 0..30 {
+                    if state.shrinking.lock().unwrap().is_none() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
                 }
                 if let Err(e) = state.controller.stop() {
                     log::warn!("while closing: {e}");
@@ -174,6 +194,7 @@ pub fn show_window(app: &AppHandle) {
             .title("openclip")
             .inner_size(1100.0, 720.0)
             .min_inner_size(720.0, 480.0)
+            .background_color(tauri::window::Color(0x18, 0x17, 0x15, 0xff))
             .build(),
     };
     match window {

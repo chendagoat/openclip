@@ -67,9 +67,13 @@
   onMount(() => {
     dialog.showModal();
     playButton.focus({ preventScroll: true, focusVisible: false } as FocusOptions); // so Space plays, rather than typing in the title
+  });
+
+  $effect(() => {
+    if (!playing) return;
     // Reading the position every frame keeps the playhead gliding instead of hopping.
     let frame = requestAnimationFrame(function follow() {
-      if (playing && !video.seeking) {
+      if (!video.seeking) {
         now = Math.min(total, video.currentTime * 1000);
         if (trimmed && now >= end) {
           video.pause();

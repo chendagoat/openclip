@@ -54,6 +54,8 @@ pub struct Controller {
     status: Mutex<Status>,
     settings: Mutex<Settings>,
     library: Mutex<Library>,
+    /// Thumbnails are made one at a time, so opening a long library doesn't take over the computer.
+    making_thumbnail: Mutex<()>,
 }
 
 impl Controller {
@@ -67,6 +69,7 @@ impl Controller {
             status: Mutex::default(),
             settings: Mutex::new(settings),
             library: Mutex::new(Library::open(&data_dir.join("library.json"))?),
+            making_thumbnail: Mutex::default(),
         };
         if let Some(ff) = &this.ffmpeg {
             let dir = this.recordings_dir();
@@ -166,10 +169,14 @@ impl Controller {
     /// session: that carries on, and they apply the next time the recorder starts.
     pub fn update_settings(&self, new: Settings) -> Result<Settings> {
         let mut new = new.sanitized();
-        // The window may not have heard yet that the recorder was started.
-        new.started |= self.settings().started;
-        new.save(&self.data_dir.join("settings.json"))?;
-        let old = std::mem::replace(&mut *lock(&self.settings), new.clone());
+        let old = {
+            let mut settings = lock(&self.settings);
+            // The window may not have heard yet of what the recorder noted down here.
+            new.started |= settings.started;
+            new.wayland_token = settings.wayland_token.clone();
+            new.save(&self.data_dir.join("settings.json"))?;
+            std::mem::replace(&mut *settings, new.clone())
+        };
         self.enforce_limit();
         let status = self.status();
         if status.buffering && records_differently(&old, &new) {
@@ -185,10 +192,6 @@ impl Controller {
 
     pub fn recordings(&self) -> Vec<Recording> {
         lock(&self.library).list()
-    }
-
-    pub fn total_bytes(&self) -> u64 {
-        lock(&self.library).total_bytes()
     }
 
     pub fn recording(&self, id: u64) -> Result<Recording> {
@@ -267,6 +270,11 @@ impl Controller {
     /// The recording's thumbnail, made the first time it is asked for.
     pub fn thumbnail(&self, id: u64) -> Result<PathBuf> {
         let path = self.thumbnail_path(id);
+        if path.is_file() {
+            return Ok(path);
+        }
+        let _one_at_a_time = lock(&self.making_thumbnail);
+        // Another request may have made it in the meantime.
         if !path.is_file() {
             let ffmpeg = self.ffmpeg.as_ref().ok_or(Error::NoFfmpeg)?;
             let recording = self.recording(id)?;
@@ -313,15 +321,14 @@ impl Controller {
 }
 
 fn records_differently(a: &Settings, b: &Settings) -> bool {
-    let relevant = |s: &Settings| Settings {
-        clip_hotkey: String::new(),
-        session_hotkey: String::new(),
-        storage_limit_gb: 0,
-        start_buffer_on_launch: false,
-        wayland_token: None,
-        ..s.clone()
+    let recording = |s: &Settings| {
+        (
+            s.recordings_dir.clone(),
+            (s.buffer_seconds, s.fps, s.bitrate_kbps, s.output_height),
+            (s.capture, s.game_audio, s.microphone),
+        )
     };
-    relevant(a) != relevant(b)
+    recording(a) != recording(b)
 }
 
 fn now_ms() -> u64 {
@@ -469,6 +476,7 @@ mod tests {
         let (_dir, c, starts) = controller();
         c.start().unwrap();
         c.update_settings(Settings { clip_hotkey: "F7".into(), ..c.settings() }).unwrap();
+        c.update_settings(Settings { toured: true, check_updates: false, ..c.settings() }).unwrap();
         assert_eq!(starts.lock().unwrap().len(), 1);
         c.update_settings(Settings { fps: 30, ..c.settings() }).unwrap();
         assert_eq!(starts.lock().unwrap().last().unwrap().fps, 30);
@@ -487,8 +495,10 @@ mod tests {
     #[test]
     fn remembers_the_wayland_screen_across_launches() {
         let (dir, c, _) = controller();
+        let before = c.settings();
         c.start().unwrap();
         c.save_clip().unwrap();
+        c.update_settings(before).unwrap(); // from a window that hasn't heard of it yet
         drop(c);
         let c = Controller::open(&dir.path().join("data"), dir.path()).unwrap();
         assert_eq!(c.settings().wayland_token.as_deref(), Some("token"));

@@ -26,6 +26,7 @@ use openclip_core::{
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 const AUDIO_KBPS: i64 = 192;
@@ -52,6 +53,7 @@ pub struct ObsRecorder {
     replay: ObsReplayBufferOutputRef,
     session: ObsOutputRef,
     running: Option<Running>,
+    last_clip: Option<Instant>,
 }
 
 struct Running {
@@ -66,9 +68,8 @@ struct Running {
 impl ObsRecorder {
     pub fn new(config: RecorderConfig) -> Result<Self> {
         std::fs::create_dir_all(&config.plugin_config_dir)?;
-        let screen = Screen::main();
         let mut startup = StartupInfo::new()
-            .set_video_info(video_info(&config.settings, &screen))
+            .set_video_info(idle_video())
             .set_module_config_path(obs_path(&config.plugin_config_dir))
             .set_logger(Box::new(LogBridge));
         if let Some(paths) = startup_paths(&config.plugin_config_dir)? {
@@ -82,7 +83,8 @@ impl ObsRecorder {
         let data = context.data()?;
         let session =
             context.output(OutputInfo::new("ffmpeg_muxer", "session", Some(data), None))?;
-        Ok(Self { context, config, screen, scene, replay, session, running: None })
+        let screen = Screen::main();
+        Ok(Self { context, config, screen, scene, replay, session, running: None, last_clip: None })
     }
 
     pub fn is_running(&self) -> bool {
@@ -103,7 +105,16 @@ impl ObsRecorder {
         if self.running.is_some() {
             return Ok(());
         }
+        let result = self.start_running();
+        if result.is_err() {
+            self.rest();
+        }
+        result
+    }
+
+    fn start_running(&mut self) -> Result<()> {
         std::fs::create_dir_all(&self.config.recordings_dir)?;
+        self.screen = Screen::main(); // it may have changed since last time
         self.context.reset_video(video_info(&self.config.settings, &self.screen))?;
         let picture = self.build_scene()?;
 
@@ -149,16 +160,32 @@ impl ObsRecorder {
         let session = if self.is_session_running() { Some(self.stop_session()?) } else { None };
         if self.running.take().is_some() {
             self.replay.stop()?;
-            self.scene.clear()?; // lets go of the screen and the microphone
+            self.rest();
         }
         Ok(session)
     }
 
+    /// Lets go of the screen and the microphone. OBS can't stop drawing altogether, so it draws
+    /// next to nothing until the next start.
+    fn rest(&mut self) {
+        if let Err(e) = self.scene.clear() {
+            log::warn!("could not let go of the screen: {e}");
+        }
+        if let Err(e) = self.context.reset_video(idle_video()) {
+            log::warn!("OBS keeps drawing at full speed: {e}");
+        }
+    }
+
     /// Writes the last seconds of play to a file and returns it once it is complete.
-    pub fn save_clip(&self) -> Result<PathBuf> {
+    pub fn save_clip(&mut self) -> Result<PathBuf> {
         if self.running.is_none() {
             return Err(Error::NotRunning);
         }
+        // Clips are named by the second, and a second one with the same name replaces the first.
+        if let Some(last) = self.last_clip {
+            std::thread::sleep(Duration::from_millis(1_050).saturating_sub(last.elapsed()));
+        }
+        self.last_clip = Some(Instant::now());
         Ok(self.replay.save_buffer()?.into())
     }
 
@@ -258,7 +285,13 @@ impl ObsRecorder {
         // Trims can only start on a keyframe, so have one every second.
         data.set_int("keyint_sec", 1)?;
         if encoder.id() == "obs_x264" {
-            data.set_string("preset", "veryfast")?;
+            // Looks the same as OBS's usual "veryfast" at these bitrates, for about half the work.
+            data.set_string("preset", "superfast")?;
+        } else if encoder.id().contains("nvenc") {
+            // These polish low bitrates by using the parts of the graphics card that games need.
+            data.set_string("multipass", "disabled")?;
+            data.set_bool("adaptive_quantization", false)?;
+            data.set_bool("lookahead", false)?;
         }
         let video = self.context.create_video_encoder(encoder, "video", Some(data))?;
         self.replay.update_settings(self.replay_settings()?)?;
@@ -292,6 +325,12 @@ struct LogBridge;
 
 impl ObsLogger for LogBridge {
     fn log(&mut self, level: ObsLogLevel, msg: String) {
+        // The bindings offer no other way in between OBS starting and OBS loading its plugins. If
+        // this message ever changes, the plugins load again and nothing else happens.
+        #[cfg(target_os = "linux")]
+        if msg.ends_with("Adding module paths:") {
+            leave_out_unused_plugins();
+        }
         let level = match level {
             ObsLogLevel::Error => log::Level::Error,
             ObsLogLevel::Warning => log::Level::Warn,
@@ -312,6 +351,17 @@ impl Drop for ObsRecorder {
 
 fn obs_path(path: &Path) -> ObsPath {
     ObsPath::new(&path.to_string_lossy())
+}
+
+/// The least that OBS will draw, for while the recorder is off.
+fn idle_video() -> ObsVideoInfo {
+    ObsVideoInfoBuilder::new()
+        .fps_num(1)
+        .base_width(64)
+        .base_height(64)
+        .output_width(64)
+        .output_height(64)
+        .build()
 }
 
 fn video_info(settings: &Settings, screen: &Screen) -> ObsVideoInfo {
@@ -344,6 +394,38 @@ fn startup_paths(own_dir: &Path) -> Result<Option<StartupPaths>> {
     let extra = own_dir.join("extra");
     std::fs::create_dir_all(&extra)?;
     Ok(Some(StartupPaths::new(obs_path(&extra), obs_path(&extra), obs_path(&extra))))
+}
+
+/// The system's OBS brings everything it needs for streaming. One of those plugins loads a whole
+/// web browser and another contacts obsproject.com, and openclip uses none of them.
+#[cfg(target_os = "linux")]
+fn leave_out_unused_plugins() {
+    // Looked up by name because OBS before version 32 doesn't have it.
+    // SAFETY: the name is a valid C string.
+    let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"obs_add_disabled_module".as_ptr()) };
+    if found.is_null() {
+        return;
+    }
+    // SAFETY: obs.h declares it as `void obs_add_disabled_module(const char *name)`.
+    let leave_out: extern "C" fn(*const std::ffi::c_char) = unsafe { std::mem::transmute(found) };
+    for plugin in [
+        c"obs-browser",
+        c"rtmp-services",
+        c"obs-outputs",
+        c"obs-vst",
+        c"obs-filters",
+        c"obs-transitions",
+        c"image-source",
+        c"text-freetype2",
+        c"vlc-video",
+        c"linux-alsa",
+        c"linux-v4l2",
+        c"decklink",
+        c"decklink-captions",
+        c"decklink-output-ui",
+    ] {
+        leave_out(plugin.as_ptr());
+    }
 }
 
 /// Elsewhere OBS ships next to openclip, which is where the bindings look.

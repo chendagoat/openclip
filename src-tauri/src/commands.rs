@@ -34,13 +34,14 @@ pub struct Snapshot {
 #[tauri::command(async)]
 pub fn snapshot(state: State<AppState>) -> Snapshot {
     let c = &state.controller;
+    let recordings = c.recordings();
     Snapshot {
         status: c.status(),
         problems: state.problems.lock().unwrap().clone(),
         settings: c.settings(),
-        recordings: c.recordings(),
         recordings_dir: c.recordings_dir(),
-        total_bytes: c.total_bytes(),
+        total_bytes: recordings.iter().map(|r| r.size_bytes).sum(),
+        recordings,
         media_url: state.media.url().to_owned(),
         has_ffmpeg: c.has_ffmpeg(),
         wayland: hotkeys::is_wayland(),

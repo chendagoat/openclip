@@ -23,7 +23,11 @@ impl Ffmpeg {
             .chain(cfg!(target_os = "macos").then(|| PathBuf::from("/opt/homebrew/bin/ffmpeg")))
             .chain(cfg!(target_os = "macos").then(|| PathBuf::from("/usr/local/bin/ffmpeg")))
             .map(|program| Self { program })
-            .find(|f| f.command().arg("-version").output().is_ok_and(|o| o.status.success()))
+            .find(|f| {
+                // One that came along is known to work; starting it only to ask takes a while.
+                f.program.is_absolute() && f.program.starts_with(folder) && f.program.is_file()
+                    || f.command().arg("-version").output().is_ok_and(|o| o.status.success())
+            })
             .ok_or(Error::NoFfmpeg)
     }
 
@@ -58,7 +62,9 @@ impl Ffmpeg {
     /// Writes a small JPEG of the frame at `at_ms`.
     pub fn thumbnail(&self, input: &Path, output: &Path, at_ms: u64) -> Result<()> {
         self.write_output(output, |cmd, tmp| {
-            cmd.args(["-ss", &seconds(at_ms)])
+            // The nearest keyframe will do, and is the only frame that has to be decoded.
+            cmd.args(["-threads", "1", "-skip_frame", "nokey", "-noaccurate_seek"])
+                .args(["-ss", &seconds(at_ms)])
                 .arg("-i")
                 .arg(input)
                 .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4"])
@@ -70,7 +76,7 @@ impl Ffmpeg {
     fn write_output(&self, output: &Path, build: impl FnOnce(&mut Command, &Path)) -> Result<()> {
         let ext = output.extension().unwrap_or_default().to_string_lossy();
         let tmp = output.with_extension(format!("part.{ext}"));
-        let mut cmd = self.command();
+        let mut cmd = self.background_command();
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
         build(&mut cmd, &tmp);
         let out = cmd.output()?;
@@ -95,7 +101,7 @@ impl Ffmpeg {
         quiet(cmd)
     }
 
-    /// For long jobs: only takes the processor time that a game leaves over.
+    /// For anything that decodes or copies video: only takes the processor time that a game leaves over.
     pub(crate) fn background_command(&self) -> Command {
         #[cfg(windows)]
         {
