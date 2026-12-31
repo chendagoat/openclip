@@ -18,11 +18,11 @@ command -v cargo >/dev/null || missing+=('Rust: https://rustup.rs')
 command -v npm >/dev/null || missing+=('Node 22 or later: https://nodejs.org')
 command -v install_name_tool >/dev/null || missing+=('xcode-select --install')
 if command -v brew >/dev/null; then
-  for formula in simde ffmpeg dylibbundler; do
+  for formula in simde nasm pkgconf; do
     brew list --versions "$formula" >/dev/null || missing+=("brew install $formula")
   done
 else
-  missing+=('Homebrew: https://brew.sh, then: brew install simde ffmpeg dylibbundler')
+  missing+=('Homebrew: https://brew.sh, then: brew install simde nasm pkgconf')
 fi
 if [ ${#missing[@]} -gt 0 ]; then
   printf 'Install these first, then run this again:\n' >&2
@@ -33,6 +33,33 @@ fi
 step 'Getting OBS'
 cargo install cargo-obs-build --version 3.0.0 --locked
 cargo obs-build build --out-dir target/release
+
+step 'Building ffmpeg'
+# Built here because the ready-made ones for Mac may not be passed on, or need Homebrew. It has what
+# openclip uses and nothing that reaches the internet. Kept, so later runs skip it.
+x264_commit=31e19f92f00c7003fa115047ce50978bc98c3a0d
+ffmpeg_version=7.1.1
+export MACOSX_DEPLOYMENT_TARGET=13.0
+built=$PWD/target/downloads/ffmpeg-$ffmpeg_version-$(uname -m)
+if [ ! -x "$built/ffmpeg" ]; then
+  rm -rf "$built"
+  mkdir -p "$built/x264" "$built/source"
+  curl -fsSL "https://github.com/mirror/x264/archive/$x264_commit.tar.gz" | tar xz --strip-components 1 -C "$built/x264"
+  curl -fsSL "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n$ffmpeg_version.tar.gz" | tar xz --strip-components 1 -C "$built/source"
+  jobs=$(sysctl -n hw.ncpu)
+  (
+    cd "$built/x264"
+    ./configure --prefix="$built/x264/out" --enable-static --disable-cli --disable-opencl
+    make -j"$jobs" install-lib-static
+    cd "$built/source"
+    PKG_CONFIG_PATH=$built/x264/out/lib/pkgconfig ./configure --pkg-config-flags=--static \
+      --enable-gpl --enable-libx264 --disable-autodetect --disable-network --disable-doc \
+      --disable-ffplay --disable-ffprobe
+    make -j"$jobs" ffmpeg
+  ) >"$built/log" 2>&1 || { tail -40 "$built/log" >&2; exit 1; }
+  mv "$built/source/ffmpeg" "$built/ffmpeg"
+  rm -rf "$built/x264" "$built/source"
+fi
 
 step 'Building openclip'
 npm --prefix ui ci
@@ -45,7 +72,7 @@ app=$work/openclip.app
 mkdir -p "$work"
 ditto target/release/bundle/macos/openclip.app "$app"
 contents=$app/Contents
-mkdir -p "$contents/Frameworks/ffmpeg" "$contents/PlugIns"
+mkdir -p "$contents/Frameworks" "$contents/PlugIns"
 ditto target/release/obs-ffmpeg-mux "$contents/MacOS/obs-ffmpeg-mux"
 ditto target/release/libobs.framework "$contents/Frameworks/libobs.framework"
 for library in target/release/*.dylib; do
@@ -61,12 +88,7 @@ for plugin in mac-capture coreaudio-encoder mac-videotoolbox obs-ffmpeg obs-x264
   ditto "target/release/obs-plugins/$plugin.plugin" "$contents/PlugIns/$plugin.plugin"
 done
 
-step 'Adding ffmpeg'
-cp "$(brew --prefix ffmpeg)/bin/ffmpeg" "$contents/MacOS/ffmpeg"
-chmod 755 "$contents/MacOS/ffmpeg"
-dylibbundler --overwrite-dir --create-dir --bundle-deps --fix-file "$contents/MacOS/ffmpeg" \
-  --dest-dir "$contents/Frameworks/ffmpeg" --install-path @executable_path/../Frameworks/ffmpeg/ \
-  </dev/null
+install -m 755 "$built/ffmpeg" "$contents/MacOS/ffmpeg"
 cp LICENSE src-tauri/mac/third-party.txt "$contents/Resources"
 
 step 'Signing'
