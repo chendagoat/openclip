@@ -21,11 +21,27 @@ fn brightest(path: &Path) -> u8 {
     out.stdout.into_iter().max().expect("a frame")
 }
 
+/// The app does this through its window library; a test program has to do it itself.
+#[cfg(windows)]
+fn see_real_pixels() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+    }
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    // SAFETY: a documented call that takes one of Windows' own constants.
+    assert_ne!(unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) }, 0);
+}
+
 // One test, because OBS can only run once per process.
 #[test]
 #[ignore = "needs a display and OBS"]
 fn records_clips_and_sessions() {
     env_logger::init();
+    #[cfg(windows)]
+    if std::env::var_os("OPENCLIP_TEST_DPI").is_some() {
+        see_real_pixels();
+    }
     let dir = tempfile::tempdir().unwrap();
     let config = |settings| RecorderConfig {
         settings,
