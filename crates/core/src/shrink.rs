@@ -154,7 +154,8 @@ impl Ffmpeg {
                 .args(["-map", "0:v:0", "-vf", &filters.join(","), "-fps_mode", "passthrough"])
                 .args(["-c:v", "libx264", "-preset", "medium", "-profile:v", "high"])
                 .args(["-b:v", &format!("{}k", plan.video_kbps)])
-                .args(["-pass", &pass.to_string(), "-passlogfile"])
+                // Only the picture has notes. Newer ffmpegs look for the sound's too.
+                .args(["-pass:v", &pass.to_string(), "-passlogfile:v"])
                 .arg(&notes.0);
             if pass == 1 {
                 cmd.args(["-an", "-f", "null", "-"]);
