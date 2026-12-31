@@ -86,13 +86,17 @@ brightness() {
   "$check" -loglevel error -i "$1" -an -vf 'fps=1,signalstats,metadata=print:file=-' -f null - |
     sed -n 's/.*YMAX=\([0-9]*\).*/\1/p'
 }
-seconds=$(brightness "$clip" | tr '\n' ' ')
-brightest=$(brightness "$clip" | sort -n | tail -1)
+"$check" -hide_banner -i "$clip" 2>&1 | grep -E 'Duration|Stream' || true
+# A clip can also have sound and no picture at all, which leaves these empty.
+levels=$(brightness "$clip" 2>/dev/null) || true
+seconds=$(echo "$levels" | tr '\n' ' ')
+brightest=$(echo "$levels" | sort -n | tail -1)
 if [ "${brightest:-0}" -le 100 ] && [ "$(uname)" = Darwin ]; then
   echo '-- what this Mac shows and allows:'
-  screencapture -x "$clips/screen.png" && echo "its own screenshot: $(brightness "$clips/screen.png")"
+  screencapture -x "$clips/screen.png" && echo "its own screenshot: $(brightness "$clips/screen.png" || true)"
   sqlite3 '/Library/Application Support/com.apple.TCC/TCC.db' \
     "select client, auth_value from access where service = 'kTCCServiceScreenCapture'" || true
+  system_profiler SPDisplaysDataType || true
 fi
 [ "${brightest:-0}" -gt 100 ] || fail "the clip shows a picture (brightest pixel each second: $seconds)"
 ok "the clip shows a picture (brightest pixel each second: $seconds)"
