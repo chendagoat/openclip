@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// The ffmpeg command line tool: the one next to openclip if there is one, else the system's.
+/// The ffmpeg command line tool: the one that came with openclip if there is one, else the system's.
 #[derive(Debug, Clone)]
 pub struct Ffmpeg {
     program: PathBuf,
@@ -14,8 +14,9 @@ pub struct Ffmpeg {
 impl Ffmpeg {
     pub fn find() -> Result<Self> {
         let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-        let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(name)));
-        bundled
+        let exe = std::env::current_exe().unwrap_or_default();
+        let folder = exe.parent().unwrap_or(Path::new(""));
+        [folder.join("tools").join(name), folder.join(name)]
             .into_iter()
             .filter(|p| p.is_file())
             .chain([PathBuf::from(name)])
