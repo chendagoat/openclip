@@ -6,13 +6,14 @@ use libobs_wrapper::{
     capabilities::EncoderTypeInfo,
     context::ObsContext,
     data::{
+        audio::ObsAudioInfo,
         object::ObsObjectTrait,
         output::{ObsOutputRef, ObsOutputTrait, ObsReplayBufferOutputRef},
         video::{ObsVideoInfo, ObsVideoInfoBuilder},
         ObsData, ObsDataSetters,
     },
     encoders::{audio::ObsAudioEncoder, video::ObsVideoEncoder},
-    enums::{ObsBoundsType, ObsLogLevel, ObsScaleType},
+    enums::{ObsBoundsType, ObsLogLevel, ObsSamplesPerSecond, ObsScaleType, ObsSpeakerLayout},
     graphics::Vec2,
     logger::ObsLogger,
     scenes::{ObsSceneRef, ObsTransformInfoBuilder, SceneItemTrait},
@@ -70,6 +71,13 @@ impl ObsRecorder {
         std::fs::create_dir_all(&config.plugin_config_dir)?;
         let mut startup = StartupInfo::new()
             .set_video_info(idle_video())
+            // What sound devices run at, so nothing has to be converted.
+            .set_audio_info(ObsAudioInfo::new(
+                ObsSamplesPerSecond::F48000,
+                ObsSpeakerLayout::Stereo,
+                0,
+                false,
+            ))
             .set_module_config_path(obs_path(&config.plugin_config_dir))
             .set_logger(Box::new(LogBridge));
         if let Some(paths) = startup_paths(&config.plugin_config_dir)? {
