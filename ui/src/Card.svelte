@@ -12,8 +12,24 @@
     order: number;
     onopen: () => void;
     onfavorite: () => void;
+    onmenu: (x: number, y: number) => void;
+    /** How far along a copy for Discord is, from 0 to 1. */
+    copying?: number;
+    /** The title is being typed. */
+    renaming: boolean;
+    onrename: (title?: string) => void;
   }
-  let { recording, mediaUrl, order, onopen, onfavorite }: Props = $props();
+  let {
+    recording,
+    mediaUrl,
+    order,
+    onopen,
+    onfavorite,
+    onmenu,
+    copying,
+    renaming,
+    onrename,
+  }: Props = $props();
   // Later arrivals push this one along, which must not replay its entrance.
   const place = untrack(() => Math.min(order, 12));
   let picture = $state<"loading" | "ready" | "none">("loading");
@@ -21,7 +37,17 @@
   const title = $derived(displayTitle(recording.title, created));
 </script>
 
-<article class="settle" style:--i={place}>
+<!-- Everything in the menu can be reached in other ways too. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<article
+  class="settle"
+  style:--i={place}
+  oncontextmenu={(e) => {
+    if (renaming) return;
+    e.preventDefault();
+    onmenu(e.clientX, e.clientY);
+  }}
+>
   <button class="open lit" onclick={onopen} aria-label={`Watch ${title}`} {@attach glow}>
     <span class="frame">
       {#if picture !== "none"}
@@ -35,13 +61,35 @@
         />
       {/if}
       <span class="tag mono">
-        {#if recording.kind === "session"}session{/if}
-        {duration(recording.duration_ms)}
+        {#if copying !== undefined}
+          Discord copy {Math.round(copying * 100)}%
+        {:else}
+          {#if recording.kind === "session"}session{/if}
+          {duration(recording.duration_ms)}
+        {/if}
       </span>
     </span>
     <span class="title" {title}>{title}</span>
     <span class="meta mono muted">{clock(created)} / {size(recording.size_bytes)}</span>
   </button>
+  {#if renaming}
+    <input
+      class="name editable"
+      type="text"
+      aria-label="Title"
+      spellcheck="false"
+      value={title}
+      {@attach (el) => {
+        el.focus();
+        el.select();
+      }}
+      onblur={(e) => onrename(e.currentTarget.value)}
+      onkeydown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") onrename();
+      }}
+    />
+  {/if}
   <span class="star"><Star on={recording.favorite} onclick={onfavorite} /></span>
 </article>
 
@@ -126,6 +174,16 @@
   }
   .meta {
     font-size: 11.5px;
+  }
+  .name {
+    position: absolute;
+    left: 8px;
+    bottom: 34px;
+    width: calc(100% - 50px);
+    height: 28px;
+    padding: 0 6px;
+    background-color: var(--pressed);
+    font-weight: 600;
   }
   .star {
     position: absolute;

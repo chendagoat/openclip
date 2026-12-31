@@ -10,6 +10,11 @@ export interface Recording {
   favorite: boolean;
 }
 
+export interface Microphone {
+  id: string;
+  name: string;
+}
+
 export interface Settings {
   recordings_dir: string | null;
   buffer_seconds: number;
@@ -19,6 +24,8 @@ export interface Settings {
   capture: "game" | "screen";
   game_audio: boolean;
   microphone: boolean;
+  /** Whichever one the system uses if there's none here. */
+  microphone_device: Microphone | null;
   clip_hotkey: string;
   session_hotkey: string;
   storage_limit_gb: number;
@@ -50,6 +57,17 @@ export interface Snapshot {
   windows: boolean;
   version: string;
   update: { version: string } | null;
+  /** How many recordings are in another folder than the chosen one. */
+  elsewhere: number;
+  /** How far along moving recordings is, from 0 to 1. */
+  moving: number | null;
+}
+
+export interface Moved {
+  moved: number;
+  stayed: number;
+  problem: string | null;
+  cancelled: boolean;
 }
 
 export interface DiscordCopy {
@@ -72,6 +90,10 @@ export const api = {
     invoke<DiscordCopy>("copy_for_discord", { id, startMs, endMs }),
   cancelDiscordCopy: () => invoke("cancel_discord_copy"),
   showDiscordCopy: () => invoke("show_discord_copy"),
+  showRecording: (id: number) => invoke("show_recording", { id }),
+  microphones: () => invoke<Microphone[]>("microphones"),
+  moveRecordings: (folder: string) => invoke<Moved>("move_recordings", { folder }),
+  cancelMove: () => invoke("cancel_move"),
   checkForUpdate: () => invoke<boolean>("check_for_update"),
   openUpdate: () => invoke("open_update"),
   pauseHotkeys: () => invoke("pause_hotkeys"),

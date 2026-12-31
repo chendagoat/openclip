@@ -1,4 +1,4 @@
-import type { Recording, Settings } from "./api";
+import type { Moved, Recording, Settings } from "./api";
 import { size } from "./format";
 
 /** A length in words: "30 seconds", "5 hours 33 minutes". */
@@ -68,6 +68,32 @@ export function effects(s: Settings, used: number) {
       ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. When it's full, the oldest recordings go first. Favorites stay.`
       : `Nothing is ever deleted to make room. You've used ${size(used)} so far.`,
   };
+}
+
+const recordings = (n: number) => `${n} recording${n === 1 ? "" : "s"}`;
+
+/** What to say once recordings have been moved, or some of them. */
+export function movedMessage({ moved, stayed, problem, cancelled }: Moved) {
+  if (cancelled)
+    return {
+      text: "Stopped moving",
+      note: `${moved} moved, ${stayed} still where ${stayed === 1 ? "it was" : "they were"}`,
+    };
+  if (stayed)
+    return {
+      text: `${recordings(stayed)} couldn't be moved`,
+      note: `${stayed === 1 ? "It's" : "They're"} safe where ${stayed === 1 ? "it was" : "they were"}. ${problem ?? ""}`.trim(),
+      bad: true,
+    };
+  if (!moved) return { text: "Nothing had to move", note: "New recordings go there" };
+  return { text: "Moved", note: recordings(moved) };
+}
+
+/** What the folder setting does, and whether anything was left behind in another one. */
+export function folderEffect(elsewhere: number): string {
+  return elsewhere
+    ? `New recordings go here, but ${recordings(elsewhere)} ${elsewhere === 1 ? "is" : "are"} still in another folder.`
+    : "New recordings go here. Moving your videos takes the ones you have to another folder too.";
 }
 
 const DISCORD_BYTES = 19e6;

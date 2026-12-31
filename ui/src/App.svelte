@@ -2,10 +2,12 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick } from "svelte";
   import { api, type Recording, type Snapshot } from "./api";
-  import { byDay, duration, size } from "./format";
-  import { spoken } from "./effects";
+  import { byDay, displayTitle, duration, size } from "./format";
+  import { discord, spoken } from "./effects";
   import Card from "./Card.svelte";
+  import Confirm from "./Confirm.svelte";
   import Keys from "./Keys.svelte";
+  import Menu, { type Item } from "./Menu.svelte";
   import Player from "./Player.svelte";
   import Recorder from "./Recorder.svelte";
   import SettingsPage from "./SettingsPage.svelte";
@@ -36,6 +38,10 @@
     bad?: boolean;
     action?: { name: string; run: () => void };
   }>();
+  /** The right-click menu of a recording. */
+  let menu = $state.raw<{ id: number; x: number; y: number }>();
+  let deleting = $state(false);
+  let renamingId = $state<number>();
   let toastTimer: ReturnType<typeof setTimeout>;
 
   const on = (shelf: Shelf, r: Recording) =>
@@ -49,6 +55,7 @@
   const days = $derived(byDay(shown));
   const order = $derived(new Map(shown.map((r, i) => [r.id, i])));
   const open = $derived(recordings.find((r) => r.id === openId));
+  const pointedAt = $derived(recordings.find((r) => r.id === menu?.id));
   const full = $derived(
     snap?.settings.storage_limit_gb
       ? Math.min(1, snap.total_bytes / (snap.settings.storage_limit_gb * 1e9))
@@ -104,6 +111,38 @@
     copy = undefined;
   }
 
+  function choices(r: Recording): Item[] {
+    return [
+      { name: "Watch", run: () => watch(r.id) },
+      {
+        name: r.favorite ? "Remove from favorites" : "Add to favorites",
+        run: () => attempt(() => api.setFavorite(r.id, !r.favorite)),
+      },
+      { name: "Rename", run: () => (renamingId = r.id) },
+      {
+        name: "Copy for Discord",
+        disabled:
+          !snap?.has_ffmpeg || !!copy || !discord(r.duration_ms, r.size_bytes, false).fits,
+        run: () => copyForDiscord(r.id, 0, r.duration_ms),
+      },
+      { name: "Show in folder", run: () => attempt(() => api.showRecording(r.id)) },
+      { name: "Delete", apart: true, stay: true, run: () => (deleting = true) },
+    ];
+  }
+
+  async function rename(r: Recording, title?: string) {
+    if (renamingId !== r.id) return;
+    renamingId = undefined;
+    title = title?.trim();
+    if (title && title !== displayTitle(r.title, new Date(r.created_at)))
+      await attempt(() => api.rename(r.id, title));
+  }
+
+  function deleted(gone: Recording) {
+    openId = undefined;
+    say({ text: "Deleted", note: `${size(gone.size_bytes)} freed` });
+  }
+
   function watch(id: number) {
     toast = undefined;
     openId = id;
@@ -124,6 +163,9 @@
       listen<number>("shrinking", ({ payload: done }) => {
         if (copy) copy.done = done;
       }),
+      listen<number>("moving", ({ payload: done }) => {
+        if (snap?.moving != null) snap.moving = done;
+      }),
       listen<string>("failed", (e) =>
         say({ text: "That didn't work", note: e.payload, bad: true }),
       ),
@@ -131,6 +173,13 @@
     return () => stops.forEach((stop) => stop.then((f) => f()));
   });
 </script>
+
+<!-- The browser's own menu has nothing for anyone here, except where there is text to paste. -->
+<svelte:window
+  oncontextmenu={(e) => {
+    if (!(e.target instanceof HTMLInputElement && e.target.type === "text")) e.preventDefault();
+  }}
+/>
 
 {#if snap}
   <div class="app">
@@ -193,6 +242,7 @@
           <SettingsPage
             {snap}
             {attempt}
+            {say}
             onreplay={() => {
               show("all");
               touring = true;
@@ -222,6 +272,13 @@
                     onopen={() => watch(recording.id)}
                     onfavorite={() =>
                       attempt(() => api.setFavorite(recording.id, !recording.favorite))}
+                    onmenu={(x, y) => {
+                      deleting = false;
+                      menu = { id: recording.id, x, y };
+                    }}
+                    copying={copy?.id === recording.id ? copy.done : undefined}
+                    renaming={renamingId === recording.id}
+                    onrename={(title) => rename(recording, title)}
                   />
                 {/each}
               </div>
@@ -266,14 +323,39 @@
           await tick(); // the new clip opens first, so the message lands on top of it
           say({ text: "Saved as a new clip", note: duration(clip.duration_ms) });
         }}
-        ondeleted={(gone) => {
-          openId = undefined;
-          say({ text: "Deleted", note: `${size(gone.size_bytes)} freed` });
-        }}
+        ondeleted={deleted}
         onclose={() => (openId = undefined)}
       />
     {/key}
   {/if}
+{/if}
+
+{#if menu && pointedAt}
+  {const r = $derived(pointedAt)}
+  {#key menu}
+    {#snippet sure()}
+      <Confirm
+        question={`Delete “${displayTitle(r.title, new Date(r.created_at))}”?`}
+        effect={`It frees ${size(r.size_bytes)} and can't be brought back.`}
+        keep="Keep it"
+        go="Delete for good"
+        onkeep={() => (menu = undefined)}
+        ongo={async () => {
+          const gone = await attempt(() => api.remove(r.id));
+          menu = undefined;
+          if (gone) deleted(r);
+        }}
+      />
+    {/snippet}
+    <Menu
+      label={displayTitle(r.title, new Date(r.created_at))}
+      x={menu.x}
+      y={menu.y}
+      items={choices(r)}
+      question={deleting ? sure : undefined}
+      onclose={() => (menu = undefined)}
+    />
+  {/key}
 {/if}
 
 {#if touring && snap}

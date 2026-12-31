@@ -1,11 +1,16 @@
 //! What the window can ask for.
 
 use crate::{
-    app::{self, Action, AppState, Problems},
+    app::{self, Action, AppState, Moving, Problems},
     hotkeys,
     update::{self, Update},
 };
-use openclip_core::{controller::Status, library::Recording, settings::Settings, shrink::Cancel};
+use openclip_core::{
+    controller::{Moved, Status},
+    library::Recording,
+    settings::{Microphone, Settings},
+    shrink::Cancel,
+};
 use serde::Serialize;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -29,6 +34,10 @@ pub struct Snapshot {
     version: &'static str,
     /// A newer openclip, if one was found.
     update: Option<Update>,
+    /// How many recordings are in another folder than the one in the settings.
+    elsewhere: usize,
+    /// How far along moving them is, from 0 to 1, if they are being moved.
+    moving: Option<f64>,
 }
 
 #[tauri::command(async)]
@@ -48,6 +57,8 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         windows: cfg!(windows),
         version: env!("CARGO_PKG_VERSION"),
         update: state.update.lock().unwrap().clone(),
+        elsewhere: c.outside(&c.recordings_dir()).len(),
+        moving: state.moving.lock().unwrap().as_ref().map(|m| m.done),
     }
 }
 
@@ -111,6 +122,9 @@ pub struct DiscordCopy {
 pub fn copy_for_discord(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> Reply<DiscordCopy> {
     let state = app.state::<AppState>();
     let cancel = Arc::new(Cancel::default());
+    if state.moving.lock().unwrap().is_some() {
+        return Err("your videos are still being moved".into());
+    }
     {
         let mut running = state.shrinking.lock().unwrap();
         if running.is_some() {
@@ -163,6 +177,62 @@ pub fn show_discord_copy(app: AppHandle) -> Reply<()> {
     let path = app.state::<AppState>().discord_copy.lock().unwrap().clone();
     let path = path.ok_or("there is no copy to show")?;
     app.opener().reveal_item_in_dir(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn show_recording(app: AppHandle, id: u64) -> Reply<()> {
+    let recording = app.state::<AppState>().controller.recording(id).map_err(|e| e.to_string())?;
+    app.opener().reveal_item_in_dir(recording.path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn microphones(state: State<AppState>) -> Reply<Vec<Microphone>> {
+    state.controller.microphones().map_err(|e| e.to_string())
+}
+
+/// Moves the recordings to `folder` and records there from now on. Sends "moving" with how far
+/// along it is, from 0 to 1. It carries on if the window is closed.
+#[tauri::command(async)]
+pub fn move_recordings(app: AppHandle, folder: PathBuf) -> Reply<Moved> {
+    let state = app.state::<AppState>();
+    let cancel = Arc::new(Cancel::default());
+    if state.shrinking.lock().unwrap().is_some() {
+        return Err("a copy for Discord is still being made".into());
+    }
+    {
+        let mut moving = state.moving.lock().unwrap();
+        if moving.is_some() {
+            return Err("your videos are already being moved".into());
+        }
+        *moving = Some(Moving { cancel: cancel.clone(), done: 0.0 });
+    }
+    app::changed(&app);
+    let result = state.controller.move_recordings(&folder, &cancel, |done| {
+        // Whole percents are all anyone can see.
+        let moved_on = match &mut *state.moving.lock().unwrap() {
+            Some(m) if done - m.done >= 0.01 || done >= 1.0 => {
+                m.done = done;
+                true
+            }
+            _ => false,
+        };
+        if moved_on {
+            let _ = app.emit("moving", done);
+        }
+    });
+    *state.moving.lock().unwrap() = None;
+    app::changed(&app);
+    result.map_err(|e| {
+        log::warn!("could not move the recordings: {e}");
+        e.to_string()
+    })
+}
+
+#[tauri::command(async)]
+pub fn cancel_move(state: State<AppState>) {
+    if let Some(moving) = &*state.moving.lock().unwrap() {
+        moving.cancel.cancel();
+    }
 }
 
 /// Returns whether there is a newer version.

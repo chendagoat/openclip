@@ -1,23 +1,26 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import type { Snippet } from "svelte";
-  import { api, type Settings, type Snapshot } from "./api";
-  import { effects, wouldDelete } from "./effects";
+  import { api, type Microphone, type Moved, type Settings, type Snapshot } from "./api";
+  import { effects, folderEffect, movedMessage, wouldDelete } from "./effects";
   import { duration, hotkey, size } from "./format";
   import Choice from "./Choice.svelte";
   import Confirm from "./Confirm.svelte";
   import Keys from "./Keys.svelte";
+  import Menu from "./Menu.svelte";
+  import Strip from "./Strip.svelte";
   import Switch from "./Switch.svelte";
 
   interface Props {
     snap: Snapshot;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
+    say: (message: { text: string; note?: string; bad?: boolean }) => void;
     onreplay: () => void;
   }
-  let { snap, attempt, onreplay }: Props = $props();
+  let { snap, attempt, say, onreplay }: Props = $props();
   const s = $derived(snap.settings);
   let listening = $state<"clip_hotkey" | "session_hotkey">();
-  const effect = $derived(effects(s, snap.total_bytes));
+  const does = $derived(effects(s, snap.total_bytes));
   let smallerLimit = $state<number>();
   const doomed = $derived(
     smallerLimit === undefined ? [] : wouldDelete(snap.recordings, smallerLimit),
@@ -26,9 +29,62 @@
   const set = (change: Partial<Settings>) =>
     attempt(() => api.updateSettings({ ...$state.snapshot(s), ...change }));
 
+  let choosing = $state(false);
+  async function askFolder(title: string) {
+    choosing = true;
+    try {
+      return await open({ directory: true, defaultPath: snap.recordings_dir, title });
+    } finally {
+      choosing = false;
+    }
+  }
+
   async function chooseFolder() {
-    const folder = await open({ directory: true, defaultPath: snap.recordings_dir });
+    const folder = await askFolder("Save new recordings in");
     if (folder) set({ recordings_dir: folder });
+  }
+
+  /** Asks for a folder and takes every recording there. */
+  async function moveVideos() {
+    const folder = await askFolder("Move your videos to");
+    if (folder) moveTo(folder);
+  }
+
+  async function moveTo(folder: string) {
+    let result: Moved | undefined;
+    await attempt(async () => (result = await api.moveRecordings(folder)));
+    if (result) say(movedMessage(result));
+  }
+
+  let microphones = $state<Microphone[]>();
+  let picking = $state<{ x: number; y: number }>();
+  let picked = 0;
+  const ready = $derived(snap.status.ready);
+  $effect(() => {
+    // They can only be listed once the recorder has loaded.
+    if (ready) api.microphones().then((all) => (microphones = all), () => {});
+  });
+  const unplugged = $derived(
+    s.microphone &&
+      s.microphone_device &&
+      microphones &&
+      !microphones.some((m) => m.id === s.microphone_device!.id),
+  );
+  /** The one that was chosen stays in the list while it's unplugged. */
+  const pickable = $derived([
+    null,
+    ...(microphones ?? []),
+    ...(s.microphone_device && !microphones?.some((m) => m.id === s.microphone_device!.id)
+      ? [s.microphone_device]
+      : []),
+  ]);
+
+  async function pickMicrophone(button: HTMLElement) {
+    // This click is also what just closed the list.
+    if (Date.now() - picked < 250) return;
+    if (!(await attempt(async () => (microphones = await api.microphones())))) return;
+    const at = button.getBoundingClientRect();
+    picking = { x: at.left, y: at.bottom + 6 };
   }
 
   let checking = $state(false);
@@ -99,7 +155,7 @@
         onchange={(buffer_seconds) => set({ buffer_seconds })}
       />
     {/snippet}
-    {@render row("Clip length", effect.length, length)}
+    {@render row("Clip length", does.length, length)}
     {#snippet launch()}
       <Switch
         label="Record as soon as openclip opens"
@@ -107,7 +163,7 @@
         onchange={(start_buffer_on_launch) => set({ start_buffer_on_launch })}
       />
     {/snippet}
-    {@render row("Recorder on at start", effect.launch, launch)}
+    {@render row("Recorder on at start", does.launch, launch)}
   </div>
 </section>
 
@@ -120,7 +176,7 @@
         <code>openclip --save-clip</code> and one that runs <code>openclip --toggle-session</code>.
       </p>
     {:else}
-      {#each [["Save clip", "clip_hotkey", effect.clipKey], ["Record session", "session_hotkey", effect.sessionKey]] as const as [name, key, does]}
+      {#each [["Save clip", "clip_hotkey", does.clipKey], ["Record session", "session_hotkey", does.sessionKey]] as const as [name, key, result]}
         {#snippet button()}
           <button
             class={["button keys", { listening: listening === key }]}
@@ -130,7 +186,7 @@
             {#if listening === key}Press a key{:else if s[key]}<Keys keys={s[key]} />{:else}None{/if}
           </button>
         {/snippet}
-        {@render row(name, listening === key ? "Hold Ctrl, Alt or Shift for a combination. Esc leaves it as it was." : does, button)}
+        {@render row(name, listening === key ? "Hold Ctrl, Alt or Shift for a combination. Esc leaves it as it was." : result, button)}
       {/each}
     {/if}
   </div>
@@ -150,7 +206,7 @@
           />
         </span>
       {/snippet}
-      {@render row("What to record", effect.capture, what)}
+      {@render row("What to record", does.capture, what)}
     {/if}
     {#snippet height()}
       <Choice
@@ -161,7 +217,7 @@
         onchange={(output_height) => set({ output_height })}
       />
     {/snippet}
-    {@render row("Resolution", effect.height, height)}
+    {@render row("Resolution", does.height, height)}
     {#snippet fps()}
       <Choice
         label="Frame rate"
@@ -170,7 +226,7 @@
         onchange={(fps) => set({ fps })}
       />
     {/snippet}
-    {@render row("Frames per second", effect.fps, fps)}
+    {@render row("Frames per second", does.fps, fps)}
     {#snippet quality()}
       <Choice
         label="Quality"
@@ -180,7 +236,7 @@
         onchange={(bitrate_kbps) => set({ bitrate_kbps })}
       />
     {/snippet}
-    {@render row("Quality, in megabits", effect.quality, quality)}
+    {@render row("Quality, in megabits", does.quality, quality)}
   </div>
 </section>
 
@@ -194,15 +250,50 @@
         onchange={(game_audio) => set({ game_audio })}
       />
     {/snippet}
-    {@render row("Game sound", effect.game, game)}
+    {@render row("Game sound", does.game, game)}
     {#snippet mic()}
-      <Switch
-        label="Microphone"
-        checked={s.microphone}
-        onchange={(microphone) => set({ microphone })}
-      />
+      <div class="side">
+        <Switch
+          label="Microphone"
+          checked={s.microphone}
+          onchange={(microphone) => set({ microphone })}
+        />
+        <button
+          class="button pick"
+          aria-haspopup="menu"
+          aria-label="Choose a microphone"
+          title={s.microphone_device?.name}
+          onclick={(e) => pickMicrophone(e.currentTarget)}
+        >
+          <span>{s.microphone_device?.name ?? "System default"}</span>
+          <svg viewBox="0 0 10 6" width="10" height="6" aria-hidden="true">
+            <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+      {#if picking}
+        <Menu
+          label="Microphone"
+          {...picking}
+          items={pickable.map((m) => ({
+            name: m?.name ?? "System default",
+            checked: m?.id === s.microphone_device?.id,
+            run: () => set({ microphone_device: m }),
+          }))}
+          onclose={() => {
+            picking = undefined;
+            picked = Date.now();
+          }}
+        />
+      {/if}
     {/snippet}
-    {@render row("Microphone", effect.mic, mic)}
+    {@render row(
+      "Microphone",
+      unplugged
+        ? `${s.microphone_device!.name} isn't plugged in. Your voice is missing until it is.`
+        : does.mic,
+      mic,
+    )}
   </div>
 </section>
 
@@ -210,14 +301,42 @@
   <h2>Storage</h2>
   <div>
     {#snippet folder()}
-      <button class="button folder" onclick={chooseFolder} title="Choose another folder">
-        <span class="mono">{snap.recordings_dir}</span>
-        <span class="change">Change</span>
-      </button>
+      <div class="where">
+        <button
+          class="button folder"
+          disabled={choosing || snap.moving !== null}
+          onclick={chooseFolder}
+          title="Choose another folder"
+        >
+          <span class="mono">{snap.recordings_dir}</span>
+          <span class="change">Change</span>
+        </button>
+        {#if snap.moving === null && snap.recordings.length}
+          <button class="button" disabled={choosing} onclick={moveVideos}>Move videos</button>
+        {/if}
+        {#if snap.moving === null && snap.elsewhere}
+          <button class="button" onclick={() => moveTo(snap.recordings_dir)}>
+            Bring {snap.elsewhere === 1 ? "it" : "them"} here
+          </button>
+        {/if}
+      </div>
+      {#if snap.moving !== null}
+        <div class="moving">
+          <Strip label="Moving your videos" done={snap.moving} />
+          <div class="line">
+            <span class="muted">
+              Moving your videos <span class="mono">{Math.round(snap.moving * 100)}%</span>
+            </span>
+            <button class="button quiet" onclick={() => api.cancelMove()}>Stop</button>
+          </div>
+        </div>
+      {/if}
     {/snippet}
     {@render row(
       "Recordings folder",
-      "New recordings go here. Ones you already have stay where they are.",
+      snap.moving === null
+        ? folderEffect(snap.elsewhere)
+        : "You can keep playing. Each one stays where it was until it's safe in the new folder.",
       folder,
     )}
     {#snippet limit()}
@@ -243,7 +362,7 @@
         </div>
       {/if}
     {/snippet}
-    {@render row("Space to use, in gigabytes", doomed.length ? "" : effect.limit, limit)}
+    {@render row("Space to use, in gigabytes", doomed.length ? "" : does.limit, limit)}
   </div>
 </section>
 
@@ -270,7 +389,7 @@
     {/snippet}
     {@render row(
       "Check for updates",
-      looked ? `You have ${snap.version}, the newest version.` : effect.updates,
+      looked ? `You have ${snap.version}, the newest version.` : does.updates,
       updates,
     )}
     {#snippet tour()}
@@ -337,6 +456,47 @@
     align-items: center;
     gap: 8px;
     min-height: 40px;
+  }
+  .side,
+  .where {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .side {
+    gap: 16px;
+  }
+  .where .folder {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .pick {
+    max-width: min(360px, 100%);
+  }
+  .pick span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pick svg {
+    flex: none;
+    color: var(--muted);
+  }
+  .moving {
+    max-width: 320px;
+    margin-top: 8px;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+  .line .button {
+    min-height: 32px;
+    margin-right: -12px;
+    padding: 0 12px;
   }
   .spot {
     display: inline-block;

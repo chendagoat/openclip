@@ -87,6 +87,7 @@ fn records_clips_and_sessions() {
     assert!((8_000..=12_000).contains(&ms), "session is {ms} ms");
     assert!(brightest(&session) > 100, "session is black");
     assert_intact(&session);
+    println!("microphones: {:?}", rec.microphones().unwrap());
     assert_intact(&clip);
 
     // The buffer keeps going after a session, and new settings apply after a restart.

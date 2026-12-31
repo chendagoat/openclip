@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Recording, Settings } from "./api";
-import { discord, effects, spoken, wouldDelete } from "./effects";
+import { discord, effects, folderEffect, movedMessage, spoken, wouldDelete } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -44,4 +44,19 @@ test("says what a Discord copy will look like", () => {
   expect(discord(6_000, 15e6, true).effect).toContain("19 MB");
   expect(discord(480_000, 1e9, false).fits).toBe(true);
   expect(discord(480_001, 1e9, false).fits).toBe(false);
+});
+
+test("says how moving recordings went", () => {
+  const all = { moved: 12, stayed: 0, problem: null, cancelled: false };
+  expect(movedMessage(all)).toEqual({ text: "Moved", note: "12 recordings" });
+  expect(movedMessage({ ...all, moved: 1 }).note).toBe("1 recording");
+  expect(movedMessage({ ...all, moved: 0 }).text).toBe("Nothing had to move");
+  expect(movedMessage({ ...all, stayed: 1, cancelled: true }).note).toBe("12 moved, 1 still where it was");
+  const full = movedMessage({ ...all, stayed: 2, problem: "The disk is full" });
+  expect(full).toEqual({
+    text: "2 recordings couldn't be moved",
+    note: "They're safe where they were. The disk is full",
+    bad: true,
+  });
+  expect(folderEffect(3)).toContain("3 recordings are still in another folder");
 });

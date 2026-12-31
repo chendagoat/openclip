@@ -3,7 +3,7 @@ use crate::{
     Error, Result,
 };
 use libobs_wrapper::{
-    capabilities::EncoderTypeInfo,
+    capabilities::{EncoderTypeInfo, ListValue, PropertyKind},
     context::ObsContext,
     data::{
         audio::ObsAudioInfo,
@@ -22,7 +22,7 @@ use libobs_wrapper::{
 };
 use openclip_core::{
     controller::{Recorder, RecorderResult},
-    settings::Settings,
+    settings::{Microphone, Settings},
 };
 use std::{
     path::{Path, PathBuf},
@@ -241,6 +241,21 @@ impl ObsRecorder {
     #[cfg(not(target_os = "linux"))]
     pub fn wayland_token(&self) -> Option<String> {
         None
+    }
+
+    /// The microphones that are plugged in, without the entry that stands for the system's default.
+    pub fn microphones(&self) -> Result<Vec<Microphone>> {
+        let id = capture::microphone_id(System::current());
+        let kind = self.context.source_type(id)?.ok_or(Error::MissingPlugin(id))?;
+        let items = kind.properties()?.into_iter().find_map(|p| match p.kind {
+            PropertyKind::List { items, .. } if p.name == "device_id" => Some(items),
+            _ => None,
+        });
+        let microphones = items.unwrap_or_default().into_iter().filter_map(|i| match i.value {
+            ListValue::String(id) if id != "default" => Some(Microphone { id, name: i.name }),
+            _ => None,
+        });
+        Ok(microphones.collect())
     }
 
     fn build_scene(&mut self) -> Result<ObsSourceRef> {
@@ -487,6 +502,9 @@ impl Recorder for ObsRecorder {
     }
     fn wayland_token(&self) -> Option<String> {
         ObsRecorder::wayland_token(self)
+    }
+    fn microphones(&self) -> RecorderResult<Vec<Microphone>> {
+        Ok(ObsRecorder::microphones(self)?)
     }
 }
 

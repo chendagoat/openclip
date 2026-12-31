@@ -67,6 +67,11 @@ stop
 
 settings true
 start
+# Some build servers take half a minute to begin, and a clip saved right then is nearly empty.
+for _ in $(seq 60); do
+  if grep -q 'recording with' "$log"; then break; fi
+  sleep 1
+done
 for _ in $(seq 10); do
   sleep 5
   if [ "$(count)" != 0 ] && [ -f "$data/library.json" ]; then break; fi

@@ -3,6 +3,7 @@
 pub mod controller;
 pub mod library;
 pub mod media;
+mod moving;
 pub mod settings;
 pub mod shrink;
 

@@ -98,6 +98,16 @@ impl Library {
         self.save()
     }
 
+    /// Notes down that the file is somewhere else now.
+    pub fn relocate(&mut self, id: u64, path: &Path) -> Result<()> {
+        let old = std::mem::replace(&mut self.get_mut(id)?.path, path.to_owned());
+        let saved = self.save();
+        if saved.is_err() {
+            self.get_mut(id)?.path = old;
+        }
+        saved
+    }
+
     /// Deletes the file and its entry. The entry stays if the file can't be deleted.
     pub fn delete(&mut self, id: u64) -> Result<()> {
         match fs::remove_file(&self.get(id)?.path) {
@@ -142,7 +152,7 @@ impl Library {
     }
 
     /// Adds recordings in `dir` that openclip made but doesn't list, such as a session cut short
-    /// by a crash. `duration_ms` returning `None` means the file can't be played.
+    /// by a crash, and finds ones it lists that were moved here. `duration_ms` returning `None` means the file can't be played.
     pub fn import(&mut self, dir: &Path, duration_ms: impl Fn(&Path) -> Option<u64>) -> Result<()> {
         let entries = match fs::read_dir(dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -159,6 +169,14 @@ impl Library {
                 continue;
             };
             if self.index.recordings.iter().any(|r| r.path == path) {
+                continue;
+            }
+            let size = fs::metadata(&path)?.len();
+            let moved = self.index.recordings.iter().find(|r| {
+                r.path.file_name() == path.file_name() && r.size_bytes == size && !r.path.is_file()
+            });
+            if let Some(id) = moved.map(|r| r.id) {
+                self.relocate(id, &path)?;
                 continue;
             }
             if let Some(duration) = duration_ms(&path) {
@@ -261,6 +279,20 @@ mod tests {
         found.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, [("Mine".into(), Kind::Clip), ("Session lost".into(), Kind::Session)]);
         lib.import(&dir.path().join("not there"), probe).unwrap();
+    }
+
+    #[test]
+    fn finds_a_recording_that_was_moved() {
+        let (dir, mut lib) = library();
+        let id = add(&dir, &mut lib, "Clip a.mp4", 10);
+        lib.rename(id, "Ace").unwrap();
+        let new = dir.path().join("new");
+        fs::create_dir(&new).unwrap();
+        fs::rename(dir.path().join("Clip a.mp4"), new.join("Clip a.mp4")).unwrap();
+        lib.import(&new, |_| Some(5)).unwrap();
+        let list = lib.list();
+        assert_eq!((list.len(), list[0].id, list[0].title.as_str()), (1, id, "Ace"));
+        assert_eq!(list[0].path, new.join("Clip a.mp4"));
     }
 
     #[test]

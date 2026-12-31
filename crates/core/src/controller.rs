@@ -4,7 +4,8 @@
 use crate::{
     library::{Kind, Library, Recording},
     media::Ffmpeg,
-    settings::Settings,
+    moving,
+    settings::{Microphone, Settings},
     shrink::{Cancel, DISCORD_BYTES},
     Error, Result,
 };
@@ -29,6 +30,18 @@ pub trait Recorder: Send {
     fn stop_session(&mut self) -> RecorderResult<PathBuf>;
     fn encoder(&self) -> Option<String>;
     fn wayland_token(&self) -> Option<String>;
+    /// The microphones that are plugged in now, without the system's default.
+    fn microphones(&self) -> RecorderResult<Vec<Microphone>>;
+}
+
+/// How moving the recordings went. The ones that stayed are where they were.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Moved {
+    pub moved: usize,
+    pub stayed: usize,
+    /// Why the first one that stayed did.
+    pub problem: Option<String>,
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -75,6 +88,13 @@ impl Controller {
             let dir = this.recordings_dir();
             if let Err(e) = lock(&this.library).import(&dir, |p| ff.duration_ms(p).ok()) {
                 log::warn!("could not look for recordings in {}: {e}", dir.display());
+            }
+        }
+        // A move that was cut off leaves the originals where they were, and part of a copy here.
+        let dir = this.recordings_dir();
+        for r in this.outside(&dir) {
+            if let Some(name) = r.path.file_name() {
+                let _ = fs::remove_file(moving::unfinished(&dir.join(name)));
             }
         }
         // Recordings mean that someone turned the recorder on, even before this was kept track of.
@@ -188,6 +208,73 @@ impl Controller {
             }
         }
         Ok(new)
+    }
+
+    pub fn microphones(&self) -> Result<Vec<Microphone>> {
+        self.with_recorder(|r| r.microphones().map_err(Error::Recorder))
+    }
+
+    /// Records into `folder` from now on, and moves every recording that isn't there yet into it.
+    /// `progress` gets how much is done, from 0 to 1.
+    pub fn move_recordings(
+        &self,
+        folder: &Path,
+        cancel: &Cancel,
+        progress: impl Fn(f64),
+    ) -> Result<Moved> {
+        moving::check_writable(folder)?;
+        if !moving::same_folder(&self.recordings_dir(), folder) {
+            // First, so a crash halfway leaves the moved ones where the next start looks for them.
+            self.update_settings(Settings {
+                recordings_dir: Some(folder.to_owned()),
+                ..self.settings()
+            })?;
+        }
+        let list = self.outside(folder);
+        let total = list.iter().map(|r| r.size_bytes).sum::<u64>().max(1);
+        let (mut before, mut result) = (0, Moved::default());
+        for (n, r) in list.iter().enumerate() {
+            let mut done = before;
+            let report = |bytes| {
+                done += bytes;
+                progress((done as f64 / total as f64).min(1.0));
+            };
+            let noted = |to: &Path| lock(&self.library).relocate(r.id, to);
+            match moving::move_file(&r.path, folder, cancel, report, noted) {
+                Ok(_) => result.moved += 1,
+                Err(Error::Cancelled) => {
+                    result.cancelled = true;
+                    result.stayed += list.len() - n;
+                    break;
+                }
+                // Deleted while it was being moved.
+                Err(_) if self.recording(r.id).is_err() => {}
+                Err(e) => {
+                    log::warn!("{} stays where it is: {e}", r.path.display());
+                    result.stayed += 1;
+                    result.problem.get_or_insert_with(|| e.to_string());
+                }
+            }
+            before += r.size_bytes;
+            progress((before as f64 / total as f64).min(1.0));
+        }
+        Ok(result)
+    }
+
+    /// The recordings that aren't in `folder`.
+    pub fn outside(&self, folder: &Path) -> Vec<Recording> {
+        let mut known: Vec<(PathBuf, bool)> = Vec::new();
+        let mut list = self.recordings();
+        list.retain(|r| {
+            let parent = r.path.parent().unwrap_or(Path::new(""));
+            if let Some((_, inside)) = known.iter().find(|(p, _)| p == parent) {
+                return !inside;
+            }
+            let inside = moving::same_folder(parent, folder);
+            known.push((parent.to_owned(), inside));
+            !inside
+        });
+        list
     }
 
     pub fn recordings(&self) -> Vec<Recording> {
@@ -326,6 +413,7 @@ fn records_differently(a: &Settings, b: &Settings) -> bool {
             s.recordings_dir.clone(),
             (s.buffer_seconds, s.fps, s.bitrate_kbps, s.output_height),
             (s.capture, s.game_audio, s.microphone),
+            s.microphone.then(|| s.microphone_device.clone()),
         )
     };
     recording(a) != recording(b)
@@ -399,6 +487,9 @@ mod tests {
         }
         fn wayland_token(&self) -> Option<String> {
             Some("token".into())
+        }
+        fn microphones(&self) -> RecorderResult<Vec<Microphone>> {
+            Ok(Vec::new())
         }
     }
 
@@ -481,6 +572,97 @@ mod tests {
         c.update_settings(Settings { fps: 30, ..c.settings() }).unwrap();
         assert_eq!(starts.lock().unwrap().last().unwrap().fps, 30);
         assert_eq!(starts.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn choosing_a_microphone_only_matters_while_one_is_recorded() {
+        let (_dir, c, starts) = controller();
+        c.start().unwrap();
+        let mic = |name: &str| Some(Microphone { id: name.into(), name: name.into() });
+        c.update_settings(Settings { microphone_device: mic("a"), ..c.settings() }).unwrap();
+        assert_eq!(starts.lock().unwrap().len(), 1);
+        c.update_settings(Settings { microphone: true, ..c.settings() }).unwrap();
+        c.update_settings(Settings { microphone_device: mic("b"), ..c.settings() }).unwrap();
+        assert_eq!(starts.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn moving_takes_every_recording_along() {
+        let (dir, c, _) = controller();
+        c.start().unwrap();
+        let first = c.save_clip().unwrap();
+        c.rename(first.id, "Ace").unwrap();
+        c.set_favorite(first.id, true).unwrap();
+        c.save_clip().unwrap();
+        let (old, new) = (dir.path().join("videos"), dir.path().join("elsewhere/new"));
+        fs::write(old.join("holiday.mp4"), "not openclip's").unwrap();
+        assert_eq!(c.outside(&new).len(), 2);
+
+        let seen = Mutex::new(Vec::new());
+        let result =
+            c.move_recordings(&new, &Cancel::default(), |p| seen.lock().unwrap().push(p)).unwrap();
+        assert_eq!(result, Moved { moved: 2, ..Default::default() });
+        assert_eq!(seen.lock().unwrap().last(), Some(&1.0));
+        assert_eq!(c.recordings_dir(), new);
+        assert!(c.outside(&new).is_empty());
+        let ace = c.recording(first.id).unwrap();
+        assert!(ace.path.starts_with(&new) && ace.path.is_file());
+        assert_eq!((ace.title.as_str(), ace.favorite), ("Ace", true));
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 1); // what isn't openclip's stays
+
+        // New recordings go there, and moving again has nothing to do.
+        c.save_clip().unwrap();
+        assert!(c.outside(&new).is_empty());
+        assert_eq!(c.move_recordings(&new, &Cancel::default(), |_| ()).unwrap(), Moved::default());
+    }
+
+    #[test]
+    fn stopping_a_move_leaves_the_rest_where_they_were() {
+        let (dir, c, _) = controller();
+        c.start().unwrap();
+        for _ in 0..3 {
+            c.save_clip().unwrap();
+        }
+        let (new, stop) = (dir.path().join("new"), Cancel::default());
+        let result = c.move_recordings(&new, &stop, |_| stop.cancel()).unwrap();
+        assert_eq!((result.moved, result.stayed, result.cancelled), (1, 2, true));
+        assert_eq!(c.recordings().len(), 3);
+        assert_eq!(c.outside(&new).len(), 2);
+    }
+
+    #[test]
+    fn a_move_that_was_cut_off_loses_nothing() {
+        let (dir, c, _) = controller();
+        c.start().unwrap();
+        let (moved, left) = (c.save_clip().unwrap(), c.save_clip().unwrap());
+        c.rename(moved.id, "Ace").unwrap();
+        // The power went out with one file moved but not noted down, and another half copied.
+        let new = dir.path().join("new");
+        fs::create_dir(&new).unwrap();
+        c.update_settings(Settings { recordings_dir: Some(new.clone()), ..c.settings() }).unwrap();
+        drop(c);
+        fs::rename(&moved.path, new.join(moved.path.file_name().unwrap())).unwrap();
+        let part = moving::unfinished(&new.join(left.path.file_name().unwrap()));
+        fs::write(&part, "half").unwrap();
+
+        let c = Controller::open(&dir.path().join("data"), dir.path()).unwrap();
+        assert_eq!(c.recordings().len(), 2);
+        assert_eq!(c.recording(moved.id).unwrap().title, "Ace");
+        assert_eq!(c.outside(&new), [left]);
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_used_changes_nothing() {
+        let (dir, c, _) = controller();
+        c.start().unwrap();
+        c.save_clip().unwrap();
+        let before = c.recordings_dir();
+        let file = dir.path().join("a file");
+        fs::write(&file, "").unwrap();
+        assert!(c.move_recordings(&file, &Cancel::default(), |_| ()).is_err());
+        assert_eq!(c.recordings_dir(), before);
+        assert!(c.outside(&before).is_empty());
     }
 
     #[test]

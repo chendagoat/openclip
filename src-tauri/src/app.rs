@@ -18,6 +18,29 @@ pub struct AppState {
     pub shrinking: Mutex<Option<Arc<Cancel>>>,
     pub discord_copy: Mutex<Option<PathBuf>>,
     pub update: Mutex<Option<update::Update>>,
+    pub moving: Mutex<Option<Moving>>,
+}
+
+/// Recordings on their way to another folder.
+pub struct Moving {
+    pub cancel: Arc<Cancel>,
+    /// From 0 to 1.
+    pub done: f64,
+}
+
+impl AppState {
+    fn stop_jobs(&self) {
+        if let Some(cancel) = &*self.shrinking.lock().unwrap() {
+            cancel.cancel();
+        }
+        if let Some(moving) = &*self.moving.lock().unwrap() {
+            moving.cancel.cancel();
+        }
+    }
+
+    fn has_jobs(&self) -> bool {
+        self.shrinking.lock().unwrap().is_some() || self.moving.lock().unwrap().is_some()
+    }
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -56,6 +79,10 @@ pub fn run() {
             commands::copy_for_discord,
             commands::cancel_discord_copy,
             commands::show_discord_copy,
+            commands::show_recording,
+            commands::microphones,
+            commands::move_recordings,
+            commands::cancel_move,
             commands::check_for_update,
             commands::open_update,
             commands::pause_hotkeys,
@@ -72,6 +99,7 @@ pub fn run() {
                 shrinking: Mutex::default(),
                 discord_copy: Mutex::default(),
                 update: Mutex::default(),
+                moving: Mutex::default(),
             });
             if let Err(e) = tray::create(app.handle()) {
                 log::warn!("no tray icon: {e}");
@@ -110,12 +138,10 @@ pub fn run() {
             RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
             RunEvent::Exit => {
                 let state = app.state::<AppState>();
-                if let Some(cancel) = &*state.shrinking.lock().unwrap() {
-                    cancel.cancel();
-                }
-                // Gives it a moment to clean up after itself.
+                state.stop_jobs();
+                // Gives them a moment to clean up after themselves.
                 for _ in 0..30 {
-                    if state.shrinking.lock().unwrap().is_none() {
+                    if !state.has_jobs() {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(100));

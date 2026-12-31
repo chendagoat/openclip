@@ -130,6 +130,15 @@ mod mac {
     }
 }
 
+/// The OBS source that records a microphone.
+pub(crate) fn microphone_id(system: System) -> &'static str {
+    match system {
+        System::Windows => "wasapi_input_capture",
+        System::X11 | System::Wayland => "pulse_input_capture",
+        System::MacOs => "coreaudio_input_capture",
+    }
+}
+
 const WAYLAND_SOURCE: &str = "pipewire-screen-capture-source";
 
 pub(crate) fn video(system: System, settings: &Settings, screen: &Screen) -> Source {
@@ -176,12 +185,11 @@ pub(crate) fn audio(system: System, settings: &Settings) -> Vec<Source> {
         }
     }
     if settings.microphone {
-        let id = match system {
-            System::Windows => "wasapi_input_capture",
-            System::X11 | System::Wayland => "pulse_input_capture",
-            System::MacOs => "coreaudio_input_capture",
-        };
-        sources.push(default(Source::new(id, "Microphone")));
+        let source = Source::new(microphone_id(system), "Microphone");
+        sources.push(match &settings.microphone_device {
+            Some(device) => source.set("device_id", Value::Str(device.id.clone())),
+            None => default(source),
+        });
     }
     sources
 }
@@ -189,6 +197,7 @@ pub(crate) fn audio(system: System, settings: &Settings) -> Vec<Source> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openclip_core::settings::Microphone;
 
     fn screen() -> Screen {
         Screen { width: 1920, height: 1080, index: 1, name: r"\\.\DISPLAY2".into() }
@@ -215,6 +224,15 @@ mod tests {
             assert!(!has_mic(&off));
             assert!(has_mic(&on));
         }
+    }
+
+    #[test]
+    fn records_the_chosen_microphone() {
+        let device = |s: &Settings| audio(System::Windows, s).pop().unwrap().settings;
+        let mut s = Settings { microphone: true, ..Default::default() };
+        assert_eq!(device(&s), [("device_id", Value::Str("default".into()))]);
+        s.microphone_device = Some(Microphone { id: "{yeti}".into(), name: "Yeti".into() });
+        assert_eq!(device(&s), [("device_id", Value::Str("{yeti}".into()))]);
     }
 
     #[test]

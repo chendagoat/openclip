@@ -11,6 +11,14 @@ pub enum CaptureMode {
     Screen,
 }
 
+/// A microphone, by the system's own name for it. The readable one says which it was even while
+/// it's unplugged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -24,6 +32,8 @@ pub struct Settings {
     pub capture: CaptureMode,
     pub game_audio: bool,
     pub microphone: bool,
+    /// `None` is whichever one the system uses.
+    pub microphone_device: Option<Microphone>,
     pub clip_hotkey: String,
     pub session_hotkey: String,
     /// 0 means no limit.
@@ -50,6 +60,7 @@ impl Default for Settings {
             capture: CaptureMode::Game,
             game_audio: true,
             microphone: false,
+            microphone_device: None,
             clip_hotkey: "F8".into(),
             session_hotkey: "F9".into(),
             storage_limit_gb: 50,
