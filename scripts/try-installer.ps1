@@ -77,9 +77,26 @@ New-Item -ItemType Directory -Force $data | Out-Null
 [IO.File]::WriteAllText("$data\settings.json", '{"capture":"screen","started":true,"toured":true,"buffer_seconds":45}')
 Start-Process $desktop
 WaitFor 'its window opens from the desktop' { Window }
-Start-Sleep 12
-Start-Process "$app\openclip.exe" '--save-clip'
-WaitFor 'a clip is saved in Videos' { (Clips) -and (Test-Path "$data\library.json") }
+# OBS takes a while to load, and until then saving says so and does nothing.
+function SaveClip {
+    foreach ($i in 1..8) {
+        Start-Sleep 5
+        if ((Clips) -and (Test-Path "$data\library.json")) { return $true }
+        Start-Process "$app\openclip.exe" '--save-clip'
+    }
+    return $false
+}
+if (-not (SaveClip)) {
+    Write-Host 'No clip. Trying again with a log:'
+    Stop-Process -Name openclip
+    Start-Sleep 1
+    Start-Process "$app\openclip.exe" -RedirectStandardError "$env:TEMP\openclip.log"
+    $second = SaveClip
+    Get-Content "$env:TEMP\openclip.log"
+    Get-ChildItem -Recurse $data, $clips -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+    throw "FAILED: a clip is saved in Videos (with a log: $second)"
+}
+Write-Host 'ok: a clip is saved in Videos'
 Start-Sleep 3
 $clip = (Clips)[0].FullName
 $stats = & "$app\tools\ffmpeg.exe" -loglevel error -ss 1 -i $clip -an -frames:v 1 -vf 'signalstats,metadata=print:file=-' -f null -
