@@ -17,12 +17,32 @@ fi
 clips=$(mktemp -d)/clips
 log=$(mktemp)
 
+# What a Mac notes down about a program that crashed: why, and what it was doing.
+crash() {
+  [ "$(uname)" = Darwin ] || return 0
+  sleep 8
+  local report
+  report=$(ls -t "$HOME"/Library/Logs/DiagnosticReports/openclip*.ips 2>/dev/null | head -1)
+  [ -n "$report" ] || return 0
+  echo '-- crash report:'
+  tail -n +2 "$report" | /usr/bin/python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+print(report.get("exception"), report.get("asi"))
+images = report["usedImages"]
+for thread in report["threads"]:
+    if thread.get("triggered"):
+        print("thread", thread.get("name"), thread.get("queue"))
+        for f in thread["frames"][:25]:
+            print("  ", images[f["imageIndex"]].get("name"), f.get("symbol"))'
+}
+
 ok() { echo "ok: $1"; }
-fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; kill -- "-$pid" 2>/dev/null || true; exit 1; }
+fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; crash; kill -- "-$pid" 2>/dev/null || true; exit 1; }
 # In a group of its own, because an AppImage is a program that starts another.
 set -m
 start() { "$openclip" >"$log" 2>&1 & pid=$!; }
-stop() { kill -- "-$pid"; wait "$pid" 2>/dev/null || true; }
+stop() { kill -- "-$pid" || true; wait "$pid" 2>/dev/null || true; }
 count() { find "$clips" -name '*.mp4' 2>/dev/null | wc -l | tr -d ' '; }
 
 # Only what the system itself puts on the path, so a file missing from the package is noticed.
@@ -40,6 +60,7 @@ ok 'it opens'
 "$openclip" --save-clip || true
 sleep 3
 [ "$(count)" = 0 ] || fail 'nothing is recorded before someone turns the recorder on'
+kill -0 "$pid" 2>/dev/null || fail 'it stays open'
 ok 'nothing is recorded before someone turns the recorder on'
 stop
 
