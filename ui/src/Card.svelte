@@ -91,10 +91,15 @@
     height: 100%;
     object-fit: cover;
     opacity: 0;
-    transition: opacity 480ms var(--settle);
+    filter: sepia(1) saturate(1.6) brightness(0.45);
+    transition:
+      opacity 480ms var(--settle),
+      filter 1100ms var(--settle);
   }
+  /* Comes up under amber light, like a print in the tray. */
   img.ready {
     opacity: 1;
+    filter: none;
   }
   .tag {
     position: absolute;

@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { api, type Recording } from "./api";
+  import Confirm from "./Confirm.svelte";
   import { clock, displayTitle, size, timecode } from "./format";
+  import Keys from "./Keys.svelte";
   import Star from "./Star.svelte";
+  import TimeField from "./TimeField.svelte";
 
   interface Props {
     recording: Recording;
@@ -10,9 +13,10 @@
     canTrim: boolean;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
     onsaved: (clip: Recording) => void;
+    ondeleted: (recording: Recording) => void;
     onclose: () => void;
   }
-  let { recording, mediaUrl, canTrim, attempt, onsaved, onclose }: Props = $props();
+  let { recording, mediaUrl, canTrim, attempt, onsaved, ondeleted, onclose }: Props = $props();
 
   let dialog: HTMLDialogElement;
   let video: HTMLVideoElement;
@@ -29,11 +33,18 @@
   let confirming = $state(false);
   let closing = $state(false);
   let unplayable = $state(false);
+  /** The handle under the pointer right now. */
+  let held = $state<"start" | "end">();
+  let resume = false;
 
   const total = $derived(Math.max(1, recording.duration_ms));
   // The handles move in tenths of a second, so their scale ends on one too.
   const stop = $derived(Math.ceil(total / 100) * 100);
   const trimmed = $derived(start > 0 || end < total);
+  const cutBytes = $derived((recording.size_bytes * (end - start)) / total);
+  const second = $derived(
+    [1, 5, 10, 30, 60, 300, 600, 1800].find((s) => total / 1000 / s <= 40) ?? 3600,
+  );
   const percent = (ms: number) => `${(ms / total) * 100}%`;
 
   onMount(() => {
@@ -64,18 +75,45 @@
   }
   // The handles stop half a second apart, so there is always something left to save.
   function moveStart(value: number) {
-    start = Math.max(0, Math.min(value, end - 500));
+    start = Math.round(Math.max(0, Math.min(value, end - 500)));
     seek(start);
   }
   function moveEnd(value: number) {
-    end = Math.min(total, Math.max(value, start + 500));
+    end = Math.round(Math.min(total, Math.max(value, start + 500)));
     seek(end);
+  }
+
+  // Holding a handle freezes the picture on the exact frame. Letting go plays the new cut.
+  function hold(which: "start" | "end") {
+    held = which;
+    resume = !video.paused;
+    video.pause();
+  }
+  function letGo() {
+    if (!held) return;
+    if (resume) {
+      seek(held === "end" ? Math.max(start, end - 1500) : start);
+      video.play().catch(() => {});
+    }
+    held = undefined;
+  }
+  function reset() {
+    start = 0;
+    end = total;
   }
 
   function onkeydown(e: KeyboardEvent) {
     const target = e.target as HTMLElement;
-    if (target instanceof HTMLInputElement && target.type === "text") return;
+    if (e.key === "Escape" && confirming) {
+      confirming = false;
+      e.preventDefault();
+      return;
+    }
+    if (confirming || (target instanceof HTMLInputElement && target.type === "text")) return;
+    const letter = e.ctrlKey || e.altKey || e.metaKey ? "" : e.key.toLowerCase();
     if (e.key === " " && !(target instanceof HTMLButtonElement)) toggle();
+    else if (canTrim && letter === "i") moveStart(now);
+    else if (canTrim && letter === "o") moveEnd(now);
     else if (target instanceof HTMLInputElement) return;
     else if (e.key === "ArrowLeft") seek(now - 1000);
     else if (e.key === "ArrowRight") seek(now + 1000);
@@ -100,7 +138,7 @@
     // Windows can't delete a file that is still being played.
     video.removeAttribute("src");
     video.load();
-    if (await attempt(() => api.remove(recording.id))) onclose();
+    if (await attempt(() => api.remove(recording.id))) ondeleted(recording);
     else {
       confirming = false;
       video.src = `${mediaUrl}/video/${recording.id}`;
@@ -112,6 +150,8 @@
     if (title !== shownTitle) attempt(() => api.rename(recording.id, title));
   }
 </script>
+
+<svelte:window onpointerup={letGo} onpointercancel={letGo} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog
@@ -125,7 +165,7 @@
     close();
   }}
 >
-  <div class="stage">
+  <div class={["stage", { dimmed: confirming }]}>
     <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
     <video
@@ -143,9 +183,9 @@
     {/if}
   </div>
 
-  <div class="side">
+  <div class={["side", { asking: confirming }]}>
     <input
-      class="name"
+      class="name editable"
       type="text"
       aria-label="Title"
       spellcheck="false"
@@ -154,36 +194,62 @@
       onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()}
     />
     <dl class="mono">
+      {#if canTrim}
+        <dt>Start</dt>
+        <dd><TimeField label="Start" value={start} changed={start > 0} onchange={moveStart} /></dd>
+        <dt>End</dt>
+        <dd><TimeField label="End" value={end} changed={end < total} onchange={moveEnd} /></dd>
+        <dt>Length</dt>
+        <dd>
+          <TimeField
+            label="Length"
+            value={end - start}
+            changed={trimmed}
+            onchange={(ms) => moveEnd(start + ms)}
+          />
+        </dd>
+      {:else}
+        <dt>Length</dt>
+        <dd>{timecode(recording.duration_ms)}</dd>
+      {/if}
+      <dt>Size</dt>
+      <dd class={{ cut: trimmed }}>{trimmed ? `about ${size(cutBytes)}` : size(recording.size_bytes)}</dd>
       <dt>Made</dt>
       <dd>
-        {created.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })},
+        {created.toLocaleDateString([], {
+          day: "numeric",
+          month: "short",
+          year: created.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+        })},
         {clock(created)}
       </dd>
-      <dt>Length</dt>
-      <dd>{timecode(recording.duration_ms)}</dd>
-      <dt>Size</dt>
-      <dd>{size(recording.size_bytes)}</dd>
     </dl>
     <div class="keep">
       <Star
         on={recording.favorite}
         onclick={() => attempt(() => api.setFavorite(recording.id, !recording.favorite))}
       />
-      <span class="muted">{recording.favorite ? "Stays when space runs low" : "Favorite"}</span>
+      <span class="muted">{recording.favorite ? "Favorite, always kept" : "Favorite"}</span>
     </div>
 
     <div class="end">
       {#if confirming}
-        <p>Delete this recording? It can't be brought back.</p>
-        <div class="pair">
-          <button class="button" onclick={remove}>Delete</button>
-          <button class="button quiet" onclick={() => (confirming = false)}>Keep it</button>
-        </div>
+        <Confirm
+          question={`Delete “${shownTitle}”?`}
+          effect={`It frees ${size(recording.size_bytes)} and can't be brought back.`}
+          keep="Keep it"
+          go="Delete for good"
+          onkeep={() => (confirming = false)}
+          ongo={remove}
+        />
       {:else}
-        <div class="pair">
-          <button class="button" onclick={close}>Close</button>
-          <button class="button quiet" onclick={() => (confirming = true)}>Delete</button>
-        </div>
+        <button
+          class="button quiet delete"
+          onclick={() => {
+            video.pause();
+            confirming = true;
+          }}>Delete recording</button
+        >
       {/if}
     </div>
   </div>
@@ -206,8 +272,8 @@
     </button>
 
     <div class="track">
-      <div class="rail"></div>
-      <div class="kept" style:left={percent(start)} style:right={percent(total - end)}></div>
+      <div class="rail" style:--second={percent(second * 1000)}></div>
+      <div class={["kept", { held }]} style:left={percent(start)} style:right={percent(total - end)}></div>
       <input
         class="seek"
         type="range"
@@ -225,6 +291,7 @@
           type="range"
           aria-label="Trim start"
           aria-valuetext={timecode(start)}
+          onpointerdown={() => hold("start")}
           min="0"
           max={stop}
           step="100"
@@ -234,11 +301,15 @@
             e.currentTarget.value = String(start);
           }}
         />
+        <div class={["grip", { held: held === "start" }]} style:left={percent(start)} aria-hidden="true">
+          <span class="mono">{timecode(start)}</span>
+        </div>
         <input
           class="handle"
           type="range"
           aria-label="Trim end"
           aria-valuetext={timecode(end)}
+          onpointerdown={() => hold("end")}
           min="0"
           max={stop}
           step="100"
@@ -248,6 +319,9 @@
             e.currentTarget.value = String(end);
           }}
         />
+        <div class={["grip", { held: held === "end" }]} style:left={percent(end)} aria-hidden="true">
+          <span class="mono">{timecode(end)}</span>
+        </div>
       {/if}
     </div>
 
@@ -289,14 +363,18 @@
     <p class="mono">
       {timecode(now)} <span class="muted">/ {timecode(total)}</span>
     </p>
+    <p class="plan muted">
+      {#if trimmed}
+        The part in amber becomes a new clip. This one stays as it is.
+      {:else if canTrim}
+        <Keys keys="I" /> starts the cut here, <Keys keys="O" /> ends it, <Keys keys="Space" /> plays.
+      {/if}
+    </p>
+    {#if trimmed}
+      <button class="button quiet" onclick={reset}>Undo cut</button>
+    {/if}
+    <button class="button" onclick={close}>Close <Keys keys="Esc" /></button>
     {#if canTrim}
-      <p class={["mono range", { on: trimmed }]}>
-        {#if trimmed}
-          {timecode(start)} to {timecode(end)}, {timecode(end - start)} long
-        {:else}
-          Drag either end to trim
-        {/if}
-      </p>
       <button class="button main" disabled={!trimmed || saving} onclick={saveTrim}>
         {saving ? "Saving…" : "Save as new clip"}
       </button>
@@ -373,41 +451,41 @@
     min-width: 0;
     padding: 8px 8px 0 0;
   }
+  .stage video {
+    transition: opacity 420ms var(--settle);
+  }
+  .dimmed video {
+    opacity: 0.35;
+  }
+
   .name {
-    width: calc(100% + 16px);
-    margin: 0 -8px;
+    flex: none;
+    width: calc(100% + 8px);
+    margin-left: -8px;
     padding: 4px 8px;
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 8px;
     font: 450 22px/1.3 var(--serif);
-    text-overflow: ellipsis;
-    user-select: text;
-    transition:
-      background-color 250ms var(--settle),
-      border-color 250ms var(--settle),
-      box-shadow 250ms var(--settle);
-  }
-  .name:hover {
-    background: var(--raised);
-  }
-  .name:focus {
-    background: var(--pressed);
-    border-color: var(--hairline-warm);
-    box-shadow: 0 0 0 4px rgba(229, 169, 60, 0.07);
-    outline-color: transparent;
   }
   dl {
     display: grid;
     grid-template-columns: auto 1fr;
-    gap: 6px 16px;
-    margin: 16px 0;
+    align-items: baseline;
+    gap: 2px 8px;
+    margin: 16px 0 12px;
   }
   dt {
     color: var(--muted);
   }
   dd {
     margin: 0;
+    line-height: 26px;
+    transition: color 250ms var(--settle);
+  }
+  /* In line with the text inside the fields. */
+  dd:not(:has(input)) {
+    padding-left: 9px;
+  }
+  .cut {
+    color: var(--amber);
   }
   .keep {
     display: flex;
@@ -418,12 +496,8 @@
   .end {
     margin-top: auto;
   }
-  .end p {
-    margin-bottom: 12px;
-  }
-  .pair {
-    display: flex;
-    gap: 8px;
+  .delete {
+    margin-left: -16px;
   }
 
   .deck,
@@ -450,13 +524,23 @@
     inset: 4px 0;
     border-radius: 6px;
   }
+  /* Marks along the film, one every second or so. */
   .rail {
-    background: var(--pressed);
+    background: linear-gradient(to right, rgba(255, 236, 204, 0.13) 1px, transparent 1px) left
+      bottom / var(--second) 8px repeat-x var(--pressed);
   }
   .kept {
     background: var(--amber-tint);
     border-block: 1px solid var(--hairline-warm);
     border-radius: 0;
+    transition:
+      left 320ms var(--settle),
+      right 320ms var(--settle),
+      background-color 250ms var(--settle);
+  }
+  .kept.held {
+    background: rgba(229, 169, 60, 0.2);
+    transition: background-color 250ms var(--settle);
   }
   .head {
     position: absolute;
@@ -496,43 +580,79 @@
     outline: none;
   }
   .track .handle::-webkit-slider-thumb {
+    pointer-events: auto;
+    cursor: ew-resize;
+  }
+  /* What a handle looks like. The input over it does the work. */
+  .grip {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    width: 14px;
+    margin-left: -7px;
     background: linear-gradient(var(--on-amber), var(--on-amber)) center / 2px 12px no-repeat
       var(--amber);
     border-radius: 5px;
-    pointer-events: auto;
-    cursor: ew-resize;
+    pointer-events: none;
     transition:
+      left 320ms var(--settle),
       background-color 200ms var(--settle),
       box-shadow 250ms var(--settle),
-      transform 200ms var(--settle);
+      transform 250ms var(--settle);
   }
-  .track .handle::-webkit-slider-thumb:hover {
+  .handle:hover + .grip {
     background-color: var(--amber-lit);
-    transform: scaleY(1.12);
+    transform: scaleY(1.14);
   }
-  .track .handle::-webkit-slider-thumb:active {
-    transform: scaleY(0.96);
-  }
-  .track .handle:focus-visible::-webkit-slider-thumb {
+  .handle:focus-visible + .grip {
     box-shadow:
       0 0 0 2px var(--surface),
       0 0 0 4px var(--amber);
   }
+  .grip.held.held {
+    background-color: var(--amber-lit);
+    box-shadow: 0 0 0 5px rgba(229, 169, 60, 0.16);
+    transform: scale(1.14, 1.2);
+    transition:
+      background-color 200ms var(--settle),
+      box-shadow 250ms var(--settle),
+      transform 250ms var(--settle);
+  }
+  .grip span {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 50%;
+    padding: 0 8px;
+    background: var(--raised);
+    border: 1px solid var(--hairline-warm);
+    border-radius: 6px;
+    color: var(--amber);
+    line-height: 22px;
+    opacity: 0;
+    transform: translate(-50%, 4px);
+    transition:
+      opacity 200ms var(--settle),
+      transform 250ms var(--settle);
+  }
+  .handle:hover + .grip span,
+  .handle:focus-visible + .grip span,
+  .grip.held span {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 
   .foot {
     min-height: 40px;
-    gap: 24px;
   }
   .foot .mono {
     font-size: 13px;
   }
-  .range {
-    margin-left: auto;
-    color: var(--muted);
-    transition: color 250ms var(--settle);
-  }
-  .range.on {
-    color: var(--amber);
+  .plan {
+    flex: 1;
+    min-width: 0;
+    padding: 0 16px;
+    font-size: 13px;
+    line-height: 1.5;
   }
 
   @media (max-width: 960px) {
@@ -541,8 +661,16 @@
       max-height: calc(100vh - 24px);
     }
     dialog[open] {
-      grid-template-columns: minmax(0, 1fr) 192px;
+      grid-template-columns: minmax(0, 1fr) 208px;
       gap: 8px 16px;
+    }
+    dl {
+      margin: 8px 0 4px;
+    }
+    /* A small window has no room for both the details and the question. */
+    .asking dl,
+    .asking .keep {
+      display: none;
     }
   }
 </style>

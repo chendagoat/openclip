@@ -153,6 +153,36 @@ label:has(input:focus-visible) {
   color: var(--muted);
 }
 
+/* Text you can change in place. The dotted line says so before the pointer gets there. */
+.editable {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background-image: linear-gradient(to right, rgba(255, 236, 204, 0.26) 50%, transparent 50%);
+  background-origin: content-box;
+  background-position: left bottom;
+  background-repeat: repeat-x;
+  background-size: 4px 1px;
+  text-overflow: ellipsis;
+  user-select: text;
+  transition:
+    background-color 250ms var(--settle),
+    border-color 250ms var(--settle),
+    box-shadow 250ms var(--settle),
+    color 250ms var(--settle);
+}
+.editable:hover {
+  background-color: var(--raised);
+  border-color: var(--hairline);
+}
+.editable:focus {
+  background-color: var(--pressed);
+  background-image: none;
+  border-color: var(--hairline-warm);
+  box-shadow: 0 0 0 4px rgba(229, 169, 60, 0.07);
+  outline-color: transparent;
+}
+
 /* Warm light that follows the pointer across a surface. */
 .lit {
   position: relative;

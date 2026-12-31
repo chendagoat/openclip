@@ -2,8 +2,10 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import type { Snippet } from "svelte";
   import { api, type Settings, type Snapshot } from "./api";
-  import { duration, hotkey } from "./format";
+  import { effects, wouldDelete } from "./effects";
+  import { duration, hotkey, size } from "./format";
   import Choice from "./Choice.svelte";
+  import Confirm from "./Confirm.svelte";
   import Keys from "./Keys.svelte";
   import Switch from "./Switch.svelte";
 
@@ -14,7 +16,11 @@
   let { snap, attempt }: Props = $props();
   const s = $derived(snap.settings);
   let listening = $state<"clip_hotkey" | "session_hotkey">();
-  const bufferMegabytes = $derived(Math.round((s.buffer_seconds * s.bitrate_kbps) / 8000));
+  const effect = $derived(effects(s, snap.total_bytes));
+  let smallerLimit = $state<number>();
+  const doomed = $derived(
+    smallerLimit === undefined ? [] : wouldDelete(snap.recordings, smallerLimit),
+  );
 
   const set = (change: Partial<Settings>) =>
     attempt(() => api.updateSettings({ ...$state.snapshot(s), ...change }));
@@ -22,6 +28,12 @@
   async function chooseFolder() {
     const folder = await open({ directory: true, defaultPath: snap.recordings_dir });
     if (folder) set({ recordings_dir: folder });
+  }
+
+  async function setLimit(storage_limit_gb: number) {
+    smallerLimit = undefined;
+    if (wouldDelete(snap.recordings, storage_limit_gb).length) smallerLimit = storage_limit_gb;
+    else await set({ storage_limit_gb });
   }
 
   function listen(which: "clip_hotkey" | "session_hotkey") {
@@ -36,6 +48,7 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    if (e.key === "Escape") smallerLimit = undefined;
     if (!listening) return;
     e.preventDefault();
     if (e.key === "Escape") return stopListening();
@@ -49,13 +62,13 @@
 
 <svelte:window {onkeydown} onblur={stopListening} />
 
-{#snippet row(name: string, note: string, control: Snippet)}
+{#snippet row(name: string, effect: string, control: Snippet)}
   <div class="row">
-    <div class="about">
-      <p>{name}</p>
-      {#if note}<p class="note muted">{note}</p>{/if}
+    <p class="what">{name}</p>
+    <div>
+      {@render control()}
+      {#key effect}<p class="effect muted">{effect}</p>{/key}
     </div>
-    {@render control()}
   </div>
 {/snippet}
 
@@ -76,7 +89,7 @@
         onchange={(buffer_seconds) => set({ buffer_seconds })}
       />
     {/snippet}
-    {@render row("Clip length", `Held in memory, about ${bufferMegabytes} MB`, length)}
+    {@render row("Clip length", effect.length, length)}
     {#snippet launch()}
       <Switch
         label="Record as soon as openclip opens"
@@ -84,7 +97,7 @@
         onchange={(start_buffer_on_launch) => set({ start_buffer_on_launch })}
       />
     {/snippet}
-    {@render row("Record as soon as openclip opens", "", launch)}
+    {@render row("Recorder on at start", effect.launch, launch)}
   </div>
 </section>
 
@@ -97,7 +110,7 @@
         <code>openclip --save-clip</code> and one that runs <code>openclip --toggle-session</code>.
       </p>
     {:else}
-      {#each [["Save clip", "clip_hotkey"], ["Start or end a session", "session_hotkey"]] as const as [name, key]}
+      {#each [["Save clip", "clip_hotkey", effect.clipKey], ["Record session", "session_hotkey", effect.sessionKey]] as const as [name, key, does]}
         {#snippet button()}
           <button
             class={["button keys", { listening: listening === key }]}
@@ -107,7 +120,7 @@
             {#if listening === key}Press a key{:else if s[key]}<Keys keys={s[key]} />{:else}None{/if}
           </button>
         {/snippet}
-        {@render row(name, listening === key ? "Esc to leave it as it was" : "", button)}
+        {@render row(name, listening === key ? "Hold Ctrl, Alt or Shift for a combination. Esc leaves it as it was." : does, button)}
       {/each}
     {/if}
   </div>
@@ -125,7 +138,7 @@
           onchange={(capture) => set({ capture })}
         />
       {/snippet}
-      {@render row("What to record", "", what)}
+      {@render row("What to record", effect.capture, what)}
     {/if}
     {#snippet height()}
       <Choice
@@ -136,7 +149,7 @@
         onchange={(output_height) => set({ output_height })}
       />
     {/snippet}
-    {@render row("Resolution", "", height)}
+    {@render row("Resolution", effect.height, height)}
     {#snippet fps()}
       <Choice
         label="Frame rate"
@@ -145,7 +158,7 @@
         onchange={(fps) => set({ fps })}
       />
     {/snippet}
-    {@render row("Frames per second", "", fps)}
+    {@render row("Frames per second", effect.fps, fps)}
     {#snippet quality()}
       <Choice
         label="Quality"
@@ -155,11 +168,7 @@
         onchange={(bitrate_kbps) => set({ bitrate_kbps })}
       />
     {/snippet}
-    {@render row(
-      "Quality, in megabits per second",
-      `An hour of play takes ${((s.bitrate_kbps * 3600) / 8e6).toFixed(1)} GB`,
-      quality,
-    )}
+    {@render row("Quality, in megabits", effect.quality, quality)}
   </div>
 </section>
 
@@ -173,7 +182,7 @@
         onchange={(game_audio) => set({ game_audio })}
       />
     {/snippet}
-    {@render row("Game sound", "Everything the computer plays, voice chat included", game)}
+    {@render row("Game sound", effect.game, game)}
     {#snippet mic()}
       <Switch
         label="Microphone"
@@ -181,7 +190,7 @@
         onchange={(microphone) => set({ microphone })}
       />
     {/snippet}
-    {@render row("Microphone", "", mic)}
+    {@render row("Microphone", effect.mic, mic)}
   </div>
 </section>
 
@@ -189,22 +198,40 @@
   <h2>Storage</h2>
   <div>
     {#snippet folder()}
-      <button class="button" onclick={chooseFolder}>Change folder</button>
+      <button class="button folder" onclick={chooseFolder} title="Choose another folder">
+        <span class="mono">{snap.recordings_dir}</span>
+        <span class="change">Change</span>
+      </button>
     {/snippet}
-    {@render row("Recordings folder", snap.recordings_dir, folder)}
+    {@render row(
+      "Recordings folder",
+      "New recordings go here. Ones you already have stay where they are.",
+      folder,
+    )}
     {#snippet limit()}
       <Choice
         label="Space to use"
-        value={s.storage_limit_gb}
+        value={smallerLimit ?? s.storage_limit_gb}
         options={[[10, "10"], [25, "25"], [50, "50"], [100, "100"], [250, "250"], [0, "No limit"]]}
-        onchange={(storage_limit_gb) => set({ storage_limit_gb })}
+        onchange={setLimit}
       />
+      {#if smallerLimit !== undefined && doomed.length}
+        <div class="ask">
+          <Confirm
+            question={`Make room by deleting ${doomed.length === 1 ? "a recording" : `${doomed.length} recordings`}?`}
+            effect={`${smallerLimit} GB is less than you've kept. Your oldest ${doomed.length === 1 ? "recording" : "recordings"} that aren't favorites would go now, ${size(doomed.reduce((sum, r) => sum + r.size_bytes, 0))} in all, and can't be brought back.`}
+            keep={s.storage_limit_gb ? `Stay at ${s.storage_limit_gb} GB` : "Keep everything"}
+            go={`Delete and use ${smallerLimit} GB`}
+            onkeep={() => (smallerLimit = undefined)}
+            ongo={async () => {
+              await set({ storage_limit_gb: smallerLimit! });
+              smallerLimit = undefined;
+            }}
+          />
+        </div>
+      {/if}
     {/snippet}
-    {@render row(
-      "Space to use, in gigabytes",
-      "Past this, the oldest recordings are deleted. Favorites stay.",
-      limit,
-    )}
+    {@render row("Space to use, in gigabytes", doomed.length ? "" : effect.limit, limit)}
   </div>
 </section>
 
@@ -227,7 +254,7 @@
   }
   section {
     display: grid;
-    grid-template-columns: 104px minmax(0, 680px);
+    grid-template-columns: 104px minmax(0, 720px);
     gap: 24px;
     margin-bottom: 40px;
   }
@@ -237,28 +264,43 @@
     line-height: 1.4;
   }
   .row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 176px minmax(0, 1fr);
     gap: 8px 24px;
-    min-height: 56px;
-    padding: 8px 0;
+    padding: 16px 0;
+  }
+  section > div > :global(.row:first-child) {
+    padding-top: 8px;
   }
   .row + :global(.row) {
     border-top: 1px solid var(--hairline);
   }
-  .about {
-    flex: 1 1 200px;
-    min-width: 0;
-  }
-  .about > p:first-child {
+  .what {
+    padding-top: 4px;
     font-weight: 550;
   }
-  .note {
+  .effect {
+    max-width: 58ch;
+    margin-top: 6px;
     font-size: 13px;
     line-height: 1.5;
-    overflow-wrap: anywhere;
+    animation: settle-in 420ms var(--settle);
+  }
+  .ask {
+    max-width: 440px;
+    margin-top: 12px;
+  }
+  .folder {
+    max-width: 100%;
+    gap: 16px;
+  }
+  .folder .mono {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .change {
+    color: var(--amber);
   }
   .keys {
     min-width: 96px;
@@ -287,6 +329,9 @@
     section {
       grid-template-columns: minmax(0, 1fr);
       gap: 4px;
+    }
+    .row {
+      grid-template-columns: minmax(0, 1fr);
     }
     .encoder {
       margin-left: 0;

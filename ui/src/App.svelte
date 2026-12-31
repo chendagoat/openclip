@@ -2,8 +2,10 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick } from "svelte";
   import { api, type Recording, type Snapshot } from "./api";
-  import { byDay, duration, hotkeyLabel, size } from "./format";
+  import { byDay, duration, size } from "./format";
+  import { spoken } from "./effects";
   import Card from "./Card.svelte";
+  import Keys from "./Keys.svelte";
   import Player from "./Player.svelte";
   import Recorder from "./Recorder.svelte";
   import SettingsPage from "./SettingsPage.svelte";
@@ -134,8 +136,9 @@
       {/if}
       {#if snap.problems.hotkeys.length}
         <div class="notice settle">
-          <strong>{snap.problems.hotkeys.map(hotkeyLabel).join(" and ")} is taken.</strong>
-          Another program is using it. Pick a different hotkey in Settings.
+          {#each snap.problems.hotkeys as keys, i}{i ? " and " : ""}<Keys {keys} />{/each}
+          <strong>{snap.problems.hotkeys.length > 1 ? "are" : "is"} taken.</strong>
+          Another program got there first. Pick a different key in Settings.
         </div>
       {/if}
       {#if !snap.has_ffmpeg}
@@ -182,11 +185,12 @@
                 <p>{shelf.empty}</p>
               {:else}
                 <p>
-                  Go play. When something good happens, press
-                  <strong>
-                    {(!snap.wayland && hotkeyLabel(snap.settings.clip_hotkey)) || "Save clip"}
-                  </strong>
-                  and the last {snap.settings.buffer_seconds} seconds land here.
+                  Nothing on the roll yet. Go play, and when something good happens press
+                  {#if snap.settings.clip_hotkey && !snap.wayland}
+                    <Keys keys={snap.settings.clip_hotkey} />
+                  {:else}
+                    <strong>Save clip</strong>
+                  {/if}. The last {spoken(snap.settings.buffer_seconds).replace(/^1 /, "")} will come up here.
                 </p>
                 {#if snap.wayland}
                   <p class="muted">Settings explains how to add a hotkey on your desktop.</p>
@@ -211,6 +215,10 @@
           watch(clip.id);
           await tick(); // the new clip opens first, so the message lands on top of it
           say({ text: "Saved as a new clip", note: duration(clip.duration_ms) });
+        }}
+        ondeleted={(gone) => {
+          openId = undefined;
+          say({ text: "Deleted", note: `${size(gone.size_bytes)} freed` });
         }}
         onclose={() => (openId = undefined)}
       />

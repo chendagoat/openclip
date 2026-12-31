@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Snapshot } from "./api";
+  import { spoken } from "./effects";
   import { duration } from "./format";
   import { glow } from "./glow";
   import Keys from "./Keys.svelte";
@@ -11,8 +12,6 @@
     cuts: number;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
   }
-  const span = (s: number) =>
-    s < 60 ? `${s} seconds` : s === 60 ? "minute" : s % 60 ? duration(s * 1000) : `${s / 60} minutes`;
   let { snap, cuts, attempt }: Props = $props();
 
   const TICKS = 30;
@@ -28,9 +27,9 @@
   const line = $derived.by(() => {
     if (snap.problems.engine) return "Can't record right now";
     if (!s.ready) return "Getting ready";
-    if (!s.buffering) return "Off. Nothing is being kept.";
+    if (!s.buffering) return "Off. Nothing is being held.";
     if (held < length) return `Holding ${duration(held)} so far`;
-    return `Holding the last ${span(snap.settings.buffer_seconds)}`;
+    return `Holding the last ${spoken(snap.settings.buffer_seconds).replace(/^1 /, "")}`;
   });
 
   $effect(() => {
@@ -77,7 +76,7 @@
     onclick={() => press("save", api.saveClip)}
   >
     <span>{busy === "save" ? "Saving…" : "Save clip"}</span>
-    {#if !snap.wayland}<Keys keys={snap.settings.clip_hotkey} />{/if}
+    {#if !snap.wayland}<Keys keys={snap.settings.clip_hotkey} press={cuts} />{/if}
   </button>
   <button
     class={["button session", { running: s.session }]}

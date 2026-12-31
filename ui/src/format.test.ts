@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { byDay, clock, displayTitle, duration, hotkey, hotkeyLabel, size, timecode } from "./format";
+import { byDay, clock, displayTitle, duration, hotkey, hotkeyCaps, parseTime, size, timecode } from "./format";
 
 test("durations", () => {
   expect(duration(0)).toBe("0:00");
@@ -19,12 +19,20 @@ test("hotkeys wait for a real key and are readable", () => {
   expect(hotkey({ ...none, key: "F8", code: "F8" })).toBe("F8");
   const combo = hotkey({ ...none, key: "S", code: "KeyS", ctrlKey: true, shiftKey: true });
   expect(combo).toBe("Ctrl+Shift+KeyS");
-  expect(hotkeyLabel(combo!)).toBe("Ctrl + Shift + S");
+  expect(hotkeyCaps(combo!)).toEqual(["Ctrl", "Shift", "S"]);
 });
 
 test("timecodes", () => {
   expect(timecode(0)).toBe("0:00.0");
   expect(timecode(65_980)).toBe("1:05.9");
+});
+
+test("typed times", () => {
+  expect(parseTime("1:02.5")).toBe(62_500);
+  expect(parseTime(" 7,4 ")).toBe(7_400);
+  expect(parseTime("1:02:05")).toBe(3_725_000);
+  expect(parseTime(".5")).toBe(500);
+  for (const bad of ["", "abc", "1:", "-3", "1:2:3:4", "1.5:20"]) expect(parseTime(bad)).toBeNull();
 });
 
 test("only untouched titles become a time", () => {
