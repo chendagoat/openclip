@@ -31,6 +31,8 @@ export interface Snapshot {
     ready: boolean;
     buffering: boolean;
     session: boolean;
+    buffering_since_ms: number | null;
+    session_since_ms: number | null;
     encoder: string | null;
     restart_needed: boolean;
   };

@@ -36,6 +36,9 @@ pub struct Status {
     pub ready: bool,
     pub buffering: bool,
     pub session: bool,
+    /// When each began, in milliseconds since 1970, so the window can show how long ago that was.
+    pub buffering_since_ms: Option<u64>,
+    pub session_since_ms: Option<u64>,
     pub encoder: Option<String>,
     /// The settings on screen differ from the ones being recorded with.
     pub restart_needed: bool,
@@ -101,6 +104,9 @@ impl Controller {
             r.configure(&self.settings(), &self.recordings_dir());
             r.start().map_err(Error::Recorder)?;
             let mut status = lock(&self.status);
+            if !status.buffering {
+                status.buffering_since_ms = Some(now_ms());
+            }
             status.buffering = true;
             status.restart_needed = false;
             status.encoder = r.encoder();
@@ -137,7 +143,9 @@ impl Controller {
             let result =
                 if running { r.stop_session().map(Some) } else { r.start_session().map(|()| None) };
             let ended = result.map_err(Error::Recorder)?;
-            lock(&self.status).session = !running;
+            let mut status = lock(&self.status);
+            status.session = !running;
+            status.session_since_ms = (!running).then(now_ms);
             Ok(ended)
         })?;
         ended.map(|path| self.keep(&path, Kind::Session)).transpose()
@@ -268,6 +276,10 @@ fn records_differently(a: &Settings, b: &Settings) -> bool {
     relevant(a) != relevant(b)
 }
 
+fn now_ms() -> u64 {
+    chrono::Utc::now().timestamp_millis().try_into().unwrap_or(0)
+}
+
 /// A panic elsewhere must not lock the user out of their recordings.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -380,6 +392,19 @@ mod tests {
         let (_dir, c, _) = controller();
         c.toggle_session().unwrap();
         assert!(c.status().session && c.status().buffering);
+    }
+
+    #[test]
+    fn says_since_when_it_has_been_recording() {
+        let (_dir, c, _) = controller();
+        assert_eq!((c.status().buffering_since_ms, c.status().session_since_ms), (None, None));
+        c.start().unwrap();
+        let since = c.status().buffering_since_ms;
+        assert!(since.is_some_and(|ms| now_ms() - ms < 5_000));
+        c.toggle_session().unwrap();
+        assert!(c.status().session_since_ms >= since);
+        c.toggle_session().unwrap();
+        assert_eq!((c.status().buffering_since_ms, c.status().session_since_ms), (since, None));
     }
 
     #[test]

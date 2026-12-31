@@ -34,3 +34,58 @@ export function hotkeyLabel(keys: string): string {
     .map((k) => k.replace(/^(Key|Digit)(?=.$)/, ""))
     .join(" + ");
 }
+
+/** A position in a video, to a tenth of a second. */
+export function timecode(ms: number): string {
+  return `${duration(ms)}.${Math.floor((ms % 1000) / 100)}`;
+}
+
+export function clock(date: Date): string {
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+const FILE_TITLE = /^(Clip|Session) \d{4}-\d\d-\d\d \d\d-\d\d-\d\d(?: trim \d+)?/;
+
+/** Recordings start out titled after their file. Until someone renames one, show the time. */
+export function displayTitle(title: string, created: Date): string {
+  return title.replace(FILE_TITLE, (_, kind) => `${kind} at ${clock(created)}`);
+}
+
+export interface Day<T> {
+  key: string;
+  name: string;
+  date: string;
+  items: T[];
+}
+
+/** Groups recordings, already newest first, under the day they were made. */
+export function byDay<T extends { created_at: string }>(items: T[], now = new Date()): Day<T>[] {
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const days: Day<T>[] = [];
+  for (const item of items) {
+    const date = new Date(item.created_at);
+    const key = date.toDateString();
+    if (days.at(-1)?.key !== key) {
+      const name =
+        key === now.toDateString()
+          ? "Today"
+          : key === yesterday.toDateString()
+            ? "Yesterday"
+            : date.toLocaleDateString([], { weekday: "long" });
+      const sameYear = date.getFullYear() === now.getFullYear();
+      days.push({
+        key,
+        name,
+        date: date.toLocaleDateString([], {
+          day: "numeric",
+          month: "short",
+          year: sameYear ? undefined : "numeric",
+        }),
+        items: [],
+      });
+    }
+    days.at(-1)!.items.push(item);
+  }
+  return days;
+}

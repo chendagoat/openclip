@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { duration, hotkey, hotkeyLabel, size } from "./format";
+import { byDay, clock, displayTitle, duration, hotkey, hotkeyLabel, size, timecode } from "./format";
 
 test("durations", () => {
   expect(duration(0)).toBe("0:00");
@@ -20,4 +20,30 @@ test("hotkeys wait for a real key and are readable", () => {
   const combo = hotkey({ ...none, key: "S", code: "KeyS", ctrlKey: true, shiftKey: true });
   expect(combo).toBe("Ctrl+Shift+KeyS");
   expect(hotkeyLabel(combo!)).toBe("Ctrl + Shift + S");
+});
+
+test("timecodes", () => {
+  expect(timecode(0)).toBe("0:00.0");
+  expect(timecode(65_980)).toBe("1:05.9");
+});
+
+test("only untouched titles become a time", () => {
+  const made = new Date(2026, 11, 31, 17, 40);
+  const time = clock(made);
+  expect(displayTitle("Clip 2026-12-31 17-40-49", made)).toBe(`Clip at ${time}`);
+  expect(displayTitle("Session 2026-12-31 17-40-49 (trim)", made)).toBe(`Session at ${time} (trim)`);
+  expect(displayTitle("Ace on Mirage", made)).toBe("Ace on Mirage");
+  expect(displayTitle("My Clip 2026-12-31 17-40-49", made)).toBe("My Clip 2026-12-31 17-40-49");
+});
+
+test("days", () => {
+  const at = (d: Date) => ({ created_at: d.toISOString() });
+  const now = new Date(2027, 0, 1, 0, 30);
+  const days = byDay(
+    [new Date(2027, 0, 1, 0, 10), new Date(2026, 11, 31, 23), new Date(2026, 11, 31, 9), new Date(2026, 11, 29)].map(at),
+    now,
+  );
+  expect(days.map((d) => d.items.length)).toEqual([1, 2, 1]);
+  expect(days.slice(0, 2).map((d) => d.name)).toEqual(["Today", "Yesterday"]);
+  expect(days[2].date).toContain("2026");
 });

@@ -1,188 +1,216 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { api, type Recording, type Snapshot } from "./api";
-  import { hotkeyLabel, size } from "./format";
+  import { byDay, duration, hotkeyLabel, size } from "./format";
   import Card from "./Card.svelte";
   import Player from "./Player.svelte";
+  import Recorder from "./Recorder.svelte";
   import SettingsPage from "./SettingsPage.svelte";
 
-  type Filter = "all" | "clip" | "session" | "favorite";
-  const filters: [Filter, string][] = [
-    ["all", "All"],
-    ["clip", "Clips"],
-    ["session", "Sessions"],
-    ["favorite", "Favorites"],
+  type Shelf = "all" | "clip" | "session" | "favorite";
+  const shelves: { id: Shelf; name: string; empty: string }[] = [
+    { id: "all", name: "Everything", empty: "" },
+    { id: "clip", name: "Clips", empty: "No clips yet. Sessions you've recorded are under Sessions." },
+    { id: "session", name: "Sessions", empty: "No sessions yet. Record one to keep a whole match." },
+    {
+      id: "favorite",
+      name: "Favorites",
+      empty: "Star a recording and it stays here, even when space runs low.",
+    },
   ];
 
   let snap = $state<Snapshot>();
-  let page = $state<"library" | "settings">("library");
-  let filter = $state<Filter>("all");
+  let view = $state<Shelf | "settings">("all");
   let openId = $state<number>();
-  let busy = $state(false);
-  let toast = $state<{ text: string; bad: boolean }>();
+  let cuts = $state(0);
+  let main = $state<HTMLElement>();
+  let toast = $state<{ text: string; note?: string; bad?: boolean; watch?: number }>();
   let toastTimer: ReturnType<typeof setTimeout>;
 
+  const on = (shelf: Shelf, r: Recording) =>
+    shelf === "all" || (shelf === "favorite" ? r.favorite : r.kind === shelf);
+  const recordings = $derived(snap?.recordings ?? []);
+  const mediaUrl = $derived(snap?.media_url ?? "");
+  const shelf = $derived(shelves.find((s) => s.id === view));
   const shown = $derived(
-    (snap?.recordings ?? []).filter(
-      (r) => filter === "all" || (filter === "favorite" ? r.favorite : r.kind === filter),
-    ),
+    shelf ? recordings.filter((r) => on(shelf.id, r)) : [],
   );
-  const open = $derived(snap?.recordings.find((r) => r.id === openId));
-  const status = $derived.by(() => {
-    if (!snap) return "";
-    if (snap.problems.engine) return "Recorder not working";
-    if (!snap.status.ready) return "Starting…";
-    if (snap.status.session) return "Recording session";
-    if (!snap.status.buffering) return "Recorder off";
-    return `Keeping the last ${snap.settings.buffer_seconds} seconds`;
-  });
+  const days = $derived(byDay(shown));
+  const order = $derived(new Map(shown.map((r, i) => [r.id, i])));
+  const open = $derived(recordings.find((r) => r.id === openId));
+  const full = $derived(
+    snap?.settings.storage_limit_gb
+      ? Math.min(1, snap.total_bytes / (snap.settings.storage_limit_gb * 1e9))
+      : 0,
+  );
+
+  function show(next: typeof view) {
+    view = next;
+    main?.scrollTo(0, 0);
+  }
 
   async function refresh() {
     snap = await api.snapshot();
   }
 
-  function say(text: string, bad = false) {
+  function say(next: NonNullable<typeof toast>) {
     clearTimeout(toastTimer);
-    toast = { text, bad };
-    toastTimer = setTimeout(() => (toast = undefined), bad ? 8000 : 3000);
+    toast = next;
+    toastTimer = setTimeout(() => (toast = undefined), next.bad ? 9000 : 5000);
   }
 
   /** Runs a request, says why if it fails, and reports whether it worked. */
   async function attempt(request: () => Promise<unknown>): Promise<boolean> {
-    busy = true;
     try {
       await request();
       return true;
     } catch (e) {
-      say(`That didn't work: ${e}`, true);
+      say({ text: "That didn't work", note: String(e), bad: true });
       return false;
-    } finally {
-      busy = false;
     }
+  }
+
+  function watch(id: number) {
+    toast = undefined;
+    openId = id;
   }
 
   onMount(() => {
     refresh();
     const stops = [
       listen("changed", refresh),
-      listen<Recording>("saved", (e) =>
-        say(e.payload.kind === "clip" ? "Clip saved" : "Session saved"),
+      listen<Recording>("saved", ({ payload: r }) => {
+        if (r.kind === "clip") cuts += 1;
+        say({
+          text: r.kind === "clip" ? "Clip saved" : "Session saved",
+          note: `${duration(r.duration_ms)}, ${size(r.size_bytes)}`,
+          watch: r.id,
+        });
+      }),
+      listen<string>("failed", (e) =>
+        say({ text: "That didn't work", note: e.payload, bad: true }),
       ),
-      listen<string>("failed", (e) => say(`That didn't work: ${e.payload}`, true)),
     ];
     return () => stops.forEach((stop) => stop.then((f) => f()));
   });
 </script>
 
 {#if snap}
-  <header>
-    <h1>openclip</h1>
-    <nav>
-      <button class={["tab", { active: page === "library" }]} onclick={() => (page = "library")}>
-        Library
-      </button>
-      <button class={["tab", { active: page === "settings" }]} onclick={() => (page = "settings")}>
-        Settings
-      </button>
-    </nav>
-    <span class="status" role="status">
-      <i
-        class={{
-          on: snap.status.buffering,
-          red: snap.status.session || snap.problems.engine,
-        }}
-      ></i>
-      {status}
-    </span>
-    <button disabled={busy || !snap.status.ready} onclick={() => attempt(api.toggleRecorder)}>
-      {snap.status.buffering ? "Turn off" : "Turn on"}
-    </button>
-    <button
-      class={{ recording: snap.status.session }}
-      disabled={busy || !snap.status.ready}
-      onclick={() => attempt(api.toggleSession)}
-    >
-      {snap.status.session ? "Stop session" : "Record session"}
-    </button>
-    <button
-      class="primary"
-      disabled={busy || !snap.status.buffering}
-      onclick={() => attempt(api.saveClip)}
-    >
-      Save clip
-    </button>
-  </header>
-
-  {#if snap.problems.engine}
-    <p class="banner">openclip can't record: {snap.problems.engine}</p>
-  {/if}
-  {#if snap.problems.hotkeys.length}
-    <p class="banner">
-      Another program is using {snap.problems.hotkeys.map(hotkeyLabel).join(" and ")}. Pick a
-      different hotkey in Settings.
-    </p>
-  {/if}
-  {#if !snap.has_ffmpeg}
-    <p class="banner">Trimming and thumbnails need ffmpeg, which isn't installed.</p>
-  {/if}
-
-  <main>
-    {#if page === "settings"}
-      <SettingsPage {snap} {attempt} />
-    {:else}
-      <div class="bar">
-        {#each filters as [id, label]}
-          <button class={["chip", { active: filter === id }]} onclick={() => (filter = id)}>
-            {label}
+  <div class="app">
+    <aside>
+      <p class="name">openclip</p>
+      <Recorder {snap} {cuts} {attempt} />
+      <nav aria-label="Library">
+        {#each shelves as { id, name }}
+          <button aria-current={view === id ? "page" : undefined} onclick={() => show(id)}>
+            {name}
+            <span class="mono">{recordings.filter((r) => on(id, r)).length}</span>
           </button>
         {/each}
-        <span class="dim used">
-          {size(snap.total_bytes)} used{snap.settings.storage_limit_gb
-            ? ` of ${snap.settings.storage_limit_gb} GB`
-            : ""}
-        </span>
+        <button
+          class="apart"
+          aria-current={view === "settings" ? "page" : undefined}
+          onclick={() => show("settings")}>Settings</button
+        >
+      </nav>
+      <div class="space">
+        {#if snap.settings.storage_limit_gb}
+          <div class="meter" aria-hidden="true"><i style:transform={`scaleX(${full})`}></i></div>
+        {/if}
+        <p class="mono muted">
+          {size(snap.total_bytes)}
+          {snap.settings.storage_limit_gb ? `of ${snap.settings.storage_limit_gb} GB` : "used"}
+        </p>
       </div>
-      {#if shown.length}
-        <div class="grid">
-          {#each shown as recording (recording.id)}
-            <Card
-              {recording}
-              mediaUrl={snap.media_url}
-              onopen={() => (openId = recording.id)}
-              onfavorite={() =>
-                attempt(() => api.setFavorite(recording.id, !recording.favorite))}
-            />
-          {/each}
-        </div>
-      {:else if snap.recordings.length}
-        <p class="empty dim">Nothing here yet.</p>
-      {:else}
-        <div class="empty">
-          <h2>No clips yet</h2>
-          <p class="dim">
-            {#if snap.wayland}
-              Play something, then press Save clip. Settings explains how to add a hotkey.
-            {:else}
-              Play something, then press {hotkeyLabel(snap.settings.clip_hotkey) || "Save clip"} to
-              save the last {snap.settings.buffer_seconds} seconds.
-            {/if}
-          </p>
+    </aside>
+
+    <main bind:this={main}>
+      {#if snap.problems.engine}
+        <div class="notice settle">
+          <strong>openclip can't record.</strong>
+          {snap.problems.engine}
         </div>
       {/if}
-    {/if}
-  </main>
+      {#if snap.problems.hotkeys.length}
+        <div class="notice settle">
+          <strong>{snap.problems.hotkeys.map(hotkeyLabel).join(" and ")} is taken.</strong>
+          Another program is using it. Pick a different hotkey in Settings.
+        </div>
+      {/if}
+      {#if !snap.has_ffmpeg}
+        <div class="notice settle">
+          <strong>ffmpeg isn't installed.</strong>
+          You can still record and watch, but trimming and thumbnails need it.
+        </div>
+      {/if}
+
+      {#key view}
+        {#if !shelf}
+          <SettingsPage {snap} {attempt} />
+        {:else}
+          <header class="settle">
+            <h1>{shelf.name}</h1>
+            {#if shown.length}
+              <p class="mono muted">
+                {duration(shown.reduce((sum, r) => sum + r.duration_ms, 0))} of footage
+              </p>
+            {/if}
+          </header>
+          {#each days as day (day.key)}
+            <section class="day">
+              <div class="when">
+                <h2>{day.name}</h2>
+                <p class="mono muted">{day.date}</p>
+              </div>
+              <div class="cards">
+                {#each day.items as recording (recording.id)}
+                  <Card
+                    {recording}
+                    {mediaUrl}
+                    order={order.get(recording.id) ?? 0}
+                    onopen={() => watch(recording.id)}
+                    onfavorite={() =>
+                      attempt(() => api.setFavorite(recording.id, !recording.favorite))}
+                  />
+                {/each}
+              </div>
+            </section>
+          {:else}
+            <div class="empty settle" style:--i={1}>
+              {#if recordings.length}
+                <p>{shelf.empty}</p>
+              {:else}
+                <p>
+                  Go play. When something good happens, press
+                  <strong>
+                    {(!snap.wayland && hotkeyLabel(snap.settings.clip_hotkey)) || "Save clip"}
+                  </strong>
+                  and the last {snap.settings.buffer_seconds} seconds land here.
+                </p>
+                {#if snap.wayland}
+                  <p class="muted">Settings explains how to add a hotkey on your desktop.</p>
+                {/if}
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      {/key}
+    </main>
+  </div>
 
   {#if open}
     {#key open.id}
       <Player
         recording={open}
-        mediaUrl={snap.media_url}
+        {mediaUrl}
         canTrim={snap.has_ffmpeg}
         {attempt}
-        onsaved={(clip) => {
-          say("Trimmed clip saved");
-          openId = clip.id;
+        onsaved={async (clip) => {
+          await refresh();
+          watch(clip.id);
+          await tick(); // the new clip opens first, so the message lands on top of it
+          say({ text: "Saved as a new clip", note: duration(clip.duration_ms) });
         }}
         onclose={() => (openId = undefined)}
       />
@@ -193,59 +221,205 @@
 {#if toast}
   {#key toast}
     <!-- A popover, so it shows above the open player. -->
-    <div
-      class={["toast", { bad: toast.bad }]}
-      role="alert"
-      popover="manual"
-      {@attach (el) => el.showPopover()}
-    >
-      {toast.text}
+    <div class="toast" role="alert" popover="manual" {@attach (el) => el.showPopover()}>
+      <div>
+        <strong>{toast.text}</strong>
+        {#if toast.note}
+          <span class={["muted", { mono: !toast.bad }]}>{toast.note}</span>
+        {/if}
+      </div>
+      {#if toast.watch !== undefined && !open}
+        <button class="button quiet" onclick={() => watch(toast!.watch!)}>Watch</button>
+      {/if}
     </div>
   {/key}
 {/if}
 
 <style>
-  header {
+  .app {
+    display: grid;
+    grid-template-columns: 288px minmax(0, 1fr);
+    height: 100%;
+  }
+  aside {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    padding: 24px 0 24px 24px;
+    overflow-y: auto;
+  }
+  .name {
+    padding-left: 4px;
+    font: 500 24px/1.2 var(--serif);
+    letter-spacing: -0.02em;
+  }
+  nav {
+    display: grid;
+    gap: 2px;
+  }
+  nav button {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 12px 20px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--line);
+    justify-content: space-between;
+    padding: 7px 12px;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    color: var(--muted);
+    font-weight: 550;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color 200ms var(--settle),
+      color 200ms var(--settle),
+      transform 200ms var(--settle),
+      outline-color 250ms var(--settle),
+      outline-offset 250ms var(--settle);
   }
-  h1 { font-size: 17px; }
-  nav { display: flex; gap: 4px; margin: 0 auto 0 12px; }
-  .tab, .chip { background: none; border-color: transparent; color: var(--dim); }
-  .tab.active, .chip.active { background: var(--raised); color: var(--text); }
-  .status { display: flex; align-items: center; gap: 8px; margin-right: 6px; }
-  .status i { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
-  .status i.on { background: var(--green); }
-  .status i.red { background: var(--red); }
-  .banner {
-    padding: 10px 20px;
-    background: #33291a;
-    color: var(--yellow);
-    border-bottom: 1px solid var(--line);
+  nav button:focus-visible {
+    outline-offset: -2px;
+  }
+  nav button:hover {
+    background: var(--surface);
+    color: var(--text);
+  }
+  nav button:active {
+    transform: scale(0.98);
+  }
+  nav button[aria-current] {
+    background: var(--amber-tint);
+    color: var(--amber);
+  }
+  .apart {
+    margin-top: 14px;
+  }
+  .space {
+    margin-top: auto;
+    padding: 0 12px;
+  }
+  .meter {
+    height: 4px;
+    margin-bottom: 8px;
+    overflow: hidden;
+    background: var(--raised);
+    border-radius: 2px;
+  }
+  .meter i {
+    display: block;
+    height: 100%;
+    background: var(--muted);
+    border-radius: 2px;
+    transform-origin: left;
+    transition: transform 600ms var(--settle);
+  }
+
+  main {
+    padding: 24px 40px 64px;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+    margin-bottom: 32px;
+  }
+  h1 {
+    font-size: 30px;
+    line-height: 1.2;
+  }
+  .day {
+    display: grid;
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 24px;
+    margin-bottom: 40px;
+  }
+  .when {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    padding-top: 8px;
+  }
+  .when h2 {
+    font-size: 17px;
+    line-height: 1.4;
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+    gap: 16px;
+  }
+  .empty {
+    max-width: 44ch;
+    font-size: 16px;
+  }
+  .empty strong {
+    color: var(--amber);
+    font-weight: 600;
+  }
+  .notice {
+    max-width: 640px;
+    margin-bottom: 24px;
+    padding: 12px 16px;
+    background: var(--amber-tint);
+    border-radius: 12px;
     user-select: text;
   }
-  main { padding: 16px 20px 40px; }
-  .bar { display: flex; align-items: center; gap: 4px; margin-bottom: 14px; }
-  .used { margin-left: auto; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
-  .empty { text-align: center; padding: 90px 20px; }
-  .empty h2 { margin-bottom: 6px; }
+  .notice strong {
+    color: var(--amber);
+    font-weight: 600;
+  }
+
   .toast {
     position: fixed;
-    inset: auto auto 22px 50%;
-    transform: translateX(-50%);
-    max-width: 80vw;
+    inset: auto 24px 24px auto;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    max-width: min(440px, 80vw);
+    min-height: 56px;
     margin: 0;
-    color: var(--text);
-    padding: 10px 18px;
+    padding: 8px 8px 8px 16px;
     background: var(--raised);
-    border: 1px solid var(--green);
-    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    box-shadow: var(--shade);
+    color: var(--text);
+    animation: settle-in 480ms var(--settle);
   }
-  .toast.bad { border-color: var(--red); }
-  :global(#app) { overflow-y: auto; }
+  .toast > div {
+    padding-right: 8px;
+  }
+  .toast strong {
+    display: block;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  .toast .button {
+    color: var(--amber);
+  }
+
+  @media (max-width: 960px) {
+    .app {
+      grid-template-columns: 256px minmax(0, 1fr);
+    }
+    aside {
+      padding: 16px 0 16px 16px;
+      gap: 16px;
+    }
+    main {
+      padding: 16px 24px 48px;
+    }
+    .day {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+    .when {
+      position: static;
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      padding: 0;
+    }
+  }
 </style>
