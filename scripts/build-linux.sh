@@ -14,16 +14,23 @@ version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Carg
 work=$PWD/target/linux
 obs=$work/obs/usr/local
 
+# What building needs, and the libraries that the recording parts of OBS use.
+packages=(ffmpeg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+  libwayland-dev dpkg-dev patchelf file gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+  gstreamer1.0-libav libavdevice60 librist4 libsrt1.5-openssl libvpl2 libpipewire-0.3-0t64
+  libjansson4 libx264-164 libpci3 libpulse0 libuuid1 libva2 libva-drm2 libwayland-egl1
+  libxcb-composite0 libxcb-randr0 libxcb-shm0 libxcb-xfixes0 libxcb-xinerama0)
+if [ "${1:-}" = --packages ]; then
+  echo "${packages[@]}"
+  exit
+fi
+
 step() { printf '\n== %s\n' "$1"; }
 
 step 'Checking what is installed'
 missing=()
 command -v cargo >/dev/null || missing+=('Rust: https://rustup.rs')
 command -v npm >/dev/null || missing+=('Node 22 or later: https://nodejs.org')
-packages=(ffmpeg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-  libwayland-dev dpkg-dev patchelf file gstreamer1.0-plugins-base gstreamer1.0-plugins-good
-  gstreamer1.0-libav libavdevice60 librist4 libsrt1.5-openssl libvpl2 libpipewire-0.3-0t64
-  libjansson4 libx264-164)
 for package in "${packages[@]}"; do
   dpkg-query -W -f '${Status}' "$package" 2>/dev/null | grep -q 'ok installed' || apt+=("$package")
 done
@@ -92,7 +99,8 @@ mkdir -p "$work/shlibs/debian"
 printf 'Source: openclip\n\nPackage: openclip\nArchitecture: amd64\n' >"$work/shlibs/debian/control"
 mapfile -t programs < <(find "$app" -type f \( -name '*.so*' -o -path '*/bin/*' \))
 depends=$(cd "$work/shlibs" && dpkg-shlibdeps -O --ignore-missing-info "-l$app/$libs" \
-  "${programs[@]}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+  "${programs[@]}" 2>"$work/shlibs/log" | sed -n 's/^shlibs:Depends=//p') ||
+  { cat "$work/shlibs/log" >&2; exit 1; }
 [ -n "$depends" ] || { echo 'dpkg-shlibdeps found nothing' >&2; exit 1; }
 mkdir -p "$root/DEBIAN"
 cat >"$root/DEBIAN/control" <<CONTROL

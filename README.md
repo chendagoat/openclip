@@ -87,6 +87,13 @@ scripts/build-mac.sh     # on a Mac
 
 Each says what to install first if something is missing, and prints where the result is.
 
+## Release a new version
+
+1. Change `version` in the top `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and commit both.
+2. Push a tag with the same number, such as `v0.2.0`. GitHub builds and tests every installer and makes a
+   draft release.
+3. Read the draft on GitHub and publish it. From then on, openclip tells people about it.
+
 ## Build it for development
 
 You need [Rust](https://rustup.rs), Node 22 or later, [ffmpeg](https://ffmpeg.org), and the

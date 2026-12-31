@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -86,10 +87,7 @@ jobs:
       - name: Install what the build needs
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg xvfb pulseaudio patchelf dpkg-dev \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libwayland-dev \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libavdevice60 \
-            librist4 libsrt1.5-openssl libvpl2 libpipewire-0.3-0t64 libjansson4 libx264-164
+          sudo apt-get install -y xvfb pulseaudio $(scripts/build-linux.sh --packages)
       - name: Build the packages
         run: ./scripts/build-linux.sh
       - name: Install the .deb and save a clip, then do the same with the AppImage
@@ -129,3 +127,19 @@ jobs:
           ditto /tmp/openclip/openclip.app /Applications/openclip.app
           hdiutil detach /tmp/openclip
           ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip
+
+  # Pushing a tag such as v0.2.0 prepares a release with every installer. It stays a draft until
+  # someone publishes it on GitHub, and only then does openclip tell people about it.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, linux-packages, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the version in Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v4
+        with: { path: installers, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes installers/*
