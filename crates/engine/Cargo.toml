@@ -1,0 +1,20 @@
+[package]
+name = "openclip-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openclip-core.workspace = true
+display-info = "0.5"
+libobs-wrapper = { version = "10.0.2", default-features = false, features = ["enable_runtime", "logging_crash_handler"] }
+thiserror.workspace = true
+log.workspace = true
+chrono.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libobs-simple = { version = "9.0.1", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+env_logger = "0.11"

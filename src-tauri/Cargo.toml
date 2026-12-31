@@ -1,0 +1,26 @@
+[package]
+name = "openclip"
+description = "Open source game clipping"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+openclip-core.workspace = true
+openclip-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger = "0.11"
+getrandom = { version = "0.3", features = ["std"] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+tiny_http = "0.12"
+
+[dev-dependencies]
+tempfile.workspace = true

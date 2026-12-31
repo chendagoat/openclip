@@ -1,0 +1,69 @@
+# openclip
+
+Open source game clipping for Windows, Linux and macOS. openclip sits in the tray and keeps the last
+seconds of play in memory. Press a hotkey and they become a clip.
+
+- **Clips:** F8 saves the last 30 seconds. The length is up to you, from 15 seconds to 5 minutes.
+- **Sessions:** F9 starts and stops a full recording. You can still save clips while it runs.
+- **Library:** watch, trim, rename, favorite and delete. Trims are instant and keep full quality.
+- **Storage limit:** the oldest recordings make room for new ones. Favorites are never deleted.
+- **Private:** no account, ads, uploads or telemetry.
+
+This is an early version. Automatic highlights and installers are not here yet.
+
+## What works where
+
+| | Records | Hotkeys |
+|---|---|---|
+| Windows 10 and 11 | the fullscreen game, or the whole screen | yes |
+| Linux, X11 | the whole screen | yes |
+| Linux, Wayland | the screen or window you pick | through your desktop's settings, see below |
+| macOS 13 and later | the whole screen | yes |
+
+**Wayland:** programs can't listen for keys there. In your desktop's keyboard settings, add a shortcut
+that runs `openclip --save-clip`, and one that runs `openclip --toggle-session`.
+
+**Linux:** openclip uses the OBS Studio installed on your system. Its streaming plugin may download OBS's
+public list of streaming services when openclip starts. Nothing about you or your clips is sent.
+
+## Build it
+
+You need [Rust](https://rustup.rs), Node 22 or later, [ffmpeg](https://ffmpeg.org), and the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+openclip records with OBS 32.1.0:
+
+- **Windows and macOS:** run `cargo install cargo-obs-build`, then
+  `cargo obs-build build --out-dir target/release`. On macOS, run `brew install simde` first.
+- **Linux:** install OBS Studio 32.1 or later with its development files. If linking can't find `libobs`,
+  set `LIBOBS_PATH` to the folder that holds `libobs.so`.
+
+```sh
+npm --prefix ui install
+npm --prefix ui run build
+cargo build --release -p openclip --features tauri/custom-protocol
+```
+
+The app is then `target/release/openclip`.
+
+## Tests
+
+```sh
+cargo test --workspace
+npm --prefix ui test
+cargo test -p openclip-engine -- --ignored   # records your screen for about 15 seconds
+```
+
+## Layout
+
+| Folder | What it holds |
+|---|---|
+| `crates/core` | settings, library, trimming, and the rules that join them |
+| `crates/engine` | recording, through OBS |
+| `src-tauri` | the app: tray, hotkeys, window |
+| `ui` | what's in the window |
+
+## License
+
+[GPL-3.0-or-later](LICENSE). openclip is built on [OBS](https://obsproject.com) and
+[libobs-rs](https://github.com/libobs-rs/libobs-rs), and is not affiliated with either.
