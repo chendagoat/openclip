@@ -4,6 +4,7 @@ pub mod controller;
 pub mod library;
 pub mod media;
 pub mod settings;
+pub mod shrink;
 
 mod store;
 
@@ -21,6 +22,10 @@ pub enum Error {
     NoFfmpeg,
     #[error("ffmpeg failed: {0}")]
     Ffmpeg(String),
+    #[error("that's too long to fit; cut it shorter first")]
+    TooLong,
+    #[error("cancelled")]
+    Cancelled,
     #[error("{0}")]
     Recorder(Box<dyn std::error::Error + Send + Sync>),
     #[error("the recorder is still starting")]

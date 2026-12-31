@@ -29,6 +29,8 @@ pub struct Settings {
     /// 0 means no limit.
     pub storage_limit_gb: u32,
     pub start_buffer_on_launch: bool,
+    /// Ask GitHub now and then whether there is a newer openclip.
+    pub check_updates: bool,
     /// Someone has turned the recorder on before. Until then it never starts by itself.
     pub started: bool,
     /// The tour has been shown, so it doesn't open by itself again.
@@ -52,6 +54,7 @@ impl Default for Settings {
             session_hotkey: "F9".into(),
             storage_limit_gb: 50,
             start_buffer_on_launch: true,
+            check_updates: true,
             started: false,
             toured: false,
             wayland_token: None,

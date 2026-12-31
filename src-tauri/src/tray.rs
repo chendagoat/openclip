@@ -1,4 +1,7 @@
-use crate::app::{self, Action, AppState};
+use crate::{
+    app::{self, Action, AppState},
+    commands,
+};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -9,22 +12,21 @@ struct Items {
     save: MenuItem<Wry>,
     session: MenuItem<Wry>,
     recorder: MenuItem<Wry>,
+    menu: Menu<Wry>,
+    update: MenuItem<Wry>,
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let item = |id, text| MenuItem::with_id(app, id, text, true, None::<&str>);
     let open = item("open", "Open openclip")?;
-    let items = Items {
-        save: item("save", "Save clip")?,
-        session: item("session", "Record session")?,
-        recorder: item("recorder", "Turn recorder on")?,
-    };
+    let save = item("save", "Save clip")?;
+    let session = item("session", "Record session")?;
+    let recorder = item("recorder", "Turn recorder on")?;
+    let update = item("update", "Get the new version")?;
     let quit = item("quit", "Quit")?;
     let line = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(
-        app,
-        &[&open, &line, &items.save, &items.session, &items.recorder, &line, &quit],
-    )?;
+    let menu = Menu::with_items(app, &[&open, &line, &save, &session, &recorder, &line, &quit])?;
+    let items = Items { save, session, recorder, update, menu: menu.clone() };
     let mut tray = TrayIconBuilder::with_id("main")
         .tooltip("openclip")
         .menu(&menu)
@@ -34,6 +36,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "save" => app::perform(app, Action::SaveClip),
             "session" => app::perform(app, Action::ToggleSession),
             "recorder" => app::perform(app, Action::ToggleRecorder),
+            "update" => {
+                if let Err(e) = commands::open_update(app.clone()) {
+                    log::warn!("could not open the update: {e}");
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -56,7 +63,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 /// Makes the menu match what the recorder is doing.
 pub fn refresh(app: &AppHandle) {
     let Some(items) = app.try_state::<Items>() else { return };
-    let status = app.state::<AppState>().controller.status();
+    let state = app.state::<AppState>();
+    let status = state.controller.status();
     let session = if status.session { "Stop session" } else { "Record session" };
     let recorder = if status.buffering { "Turn recorder off" } else { "Turn recorder on" };
     let _ = items.save.set_enabled(status.buffering);
@@ -64,4 +72,11 @@ pub fn refresh(app: &AppHandle) {
     let _ = items.session.set_enabled(status.ready);
     let _ = items.recorder.set_text(recorder);
     let _ = items.recorder.set_enabled(status.ready);
+    let update = state.update.lock().unwrap().clone();
+    if let Some(update) = update {
+        if items.menu.get("update").is_none() {
+            let _ = items.update.set_text(format!("Get openclip {}", update.version));
+            let _ = items.menu.insert(&items.update, 1);
+        }
+    }
 }

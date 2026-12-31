@@ -27,10 +27,15 @@ impl Ffmpeg {
             .ok_or(Error::NoFfmpeg)
     }
 
-    pub fn duration_ms(&self, path: &Path) -> Result<u64> {
+    /// What ffmpeg has to say about a file: its length, size, and so on.
+    pub(crate) fn describe(&self, path: &Path) -> Result<String> {
         // With no output file ffmpeg exits with an error after describing the input.
         let out = self.command().arg("-hide_banner").arg("-i").arg(path).output()?;
-        let text = String::from_utf8_lossy(&out.stderr);
+        Ok(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    pub fn duration_ms(&self, path: &Path) -> Result<u64> {
+        let text = self.describe(path)?;
         parse_duration(&text).ok_or_else(|| Error::Ffmpeg(last_line(&text)))
     }
 
@@ -79,23 +84,47 @@ impl Ffmpeg {
     }
 
     fn command(&self) -> Command {
+        #[allow(unused_mut)]
         let mut cmd = Command::new(&self.program);
-        cmd.stdin(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        cmd
+        quiet(cmd)
+    }
+
+    /// For long jobs: only takes the processor time that a game leaves over.
+    pub(crate) fn background_command(&self) -> Command {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            let mut cmd = Command::new(&self.program);
+            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+            quiet(cmd)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = Command::new("nice");
+            cmd.args(["-n", "10"]).arg(&self.program);
+            quiet(cmd)
+        }
     }
 }
 
-fn seconds(ms: u64) -> String {
+fn quiet(mut cmd: Command) -> Command {
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+pub(crate) fn seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
-fn last_line(text: &str) -> String {
+pub(crate) fn last_line(text: &str) -> String {
     text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_owned()
 }
 

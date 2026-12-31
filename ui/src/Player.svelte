@@ -4,6 +4,7 @@
   import Confirm from "./Confirm.svelte";
   import { clock, displayTitle, size, timecode } from "./format";
   import Keys from "./Keys.svelte";
+  import Discord from "./Discord.svelte";
   import Star from "./Star.svelte";
   import TimeField from "./TimeField.svelte";
 
@@ -12,11 +13,27 @@
     mediaUrl: string;
     canTrim: boolean;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
+    /** How far along this recording's copy for Discord is, from 0 to 1. */
+    copying?: number;
+    /** A copy of another recording is being made. */
+    copyBusy: boolean;
+    oncopy: (start: number, end: number) => void;
     onsaved: (clip: Recording) => void;
     ondeleted: (recording: Recording) => void;
     onclose: () => void;
   }
-  let { recording, mediaUrl, canTrim, attempt, onsaved, ondeleted, onclose }: Props = $props();
+  let {
+    recording,
+    mediaUrl,
+    canTrim,
+    attempt,
+    copying,
+    copyBusy,
+    oncopy,
+    onsaved,
+    ondeleted,
+    onclose,
+  }: Props = $props();
 
   let dialog: HTMLDialogElement;
   let video: HTMLVideoElement;
@@ -231,6 +248,17 @@
       />
       <span class="muted">{recording.favorite ? "Favorite, always kept" : "Favorite"}</span>
     </div>
+
+    {#if canTrim}
+      <Discord
+        length={end - start}
+        bytes={recording.size_bytes}
+        {trimmed}
+        {copying}
+        busy={copyBusy}
+        onmake={() => oncopy(start, end)}
+      />
+    {/if}
 
     <div class="end">
       {#if confirming}

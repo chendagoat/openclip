@@ -5,6 +5,7 @@ use crate::{
     library::{Kind, Library, Recording},
     media::Ffmpeg,
     settings::Settings,
+    shrink::{Cancel, DISCORD_BYTES},
     Error, Result,
 };
 use serde::Serialize;
@@ -226,6 +227,41 @@ impl Controller {
         let clip = lock(&self.library).add(&output, Kind::Clip, &title, duration)?;
         self.enforce_limit();
         Ok(clip)
+    }
+
+    /// A file of `start_ms..end_ms` that Discord takes. That is the recording itself if it already
+    /// fits, and otherwise a smaller copy in a folder of its own, outside the library.
+    pub fn copy_for_discord(
+        &self,
+        id: u64,
+        (start_ms, end_ms): (u64, u64),
+        cancel: &Cancel,
+        progress: impl Fn(f64),
+    ) -> Result<PathBuf> {
+        let source = self.recording(id)?;
+        let end_ms = end_ms.min(source.duration_ms);
+        let whole = start_ms == 0 && end_ms == source.duration_ms;
+        if whole && source.size_bytes <= DISCORD_BYTES {
+            return Ok(source.path);
+        }
+        let ffmpeg = self.ffmpeg.as_ref().ok_or(Error::NoFfmpeg)?;
+        let folder = source.path.with_file_name("Discord");
+        fs::create_dir_all(&folder)?;
+        let stem = source.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let output = std::iter::once(format!("{stem}.mp4"))
+            .chain((2..).map(|n| format!("{stem} {n}.mp4")))
+            .map(|name| folder.join(name))
+            .find(|p| !p.exists())
+            .expect("there is always a next number");
+        ffmpeg.shrink(
+            &source.path,
+            &output,
+            (start_ms, end_ms),
+            DISCORD_BYTES,
+            cancel,
+            progress,
+        )?;
+        Ok(output)
     }
 
     /// The recording's thumbnail, made the first time it is asked for.

@@ -61,10 +61,29 @@ export function effects(s: Settings, used: number) {
         ? "Your voice is mixed into the game sound and can't be taken out later."
         : "Your voice is in every clip."
       : "Your voice isn't recorded.",
+    updates: s.check_updates
+      ? "Asks GitHub twice a day if there's a newer openclip, and says nothing about you or your clips. You choose when to install it."
+      : "You'd only hear about a new version by looking for it yourself.",
     limit: s.storage_limit_gb
       ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. When it's full, the oldest recordings go first. Favorites stay.`
       : `Nothing is ever deleted to make room. You've used ${size(used)} so far.`,
   };
+}
+
+const DISCORD_BYTES = 19e6;
+/** Past this nothing watchable fits. Same limit as `shrink::plan`. */
+const LONGEST_MS = 8 * 60_000;
+
+/** What making a copy for Discord would do to this much of a recording. */
+export function discord(ms: number, bytes: number, trimmed: boolean) {
+  if (!trimmed && bytes <= DISCORD_BYTES)
+    return { fits: true, effect: "Already small enough. It's copied as it is." };
+  if (ms > LONGEST_MS)
+    return { fits: false, effect: "Too long to fit in 19 MB. Trim it to 8 minutes or less." };
+  if (ms <= 40_000) return { fits: true, effect: "Fits it in 19 MB. It stays sharp." };
+  if (ms <= 120_000)
+    return { fits: true, effect: "Fits it in 19 MB. A little softer than the original." };
+  return { fits: true, effect: "Fits it in 19 MB, but it gets blurry. Shorter cuts look better." };
 }
 
 /** What a storage limit would delete right away. Same rule as `Library::cleanup_plan`. */

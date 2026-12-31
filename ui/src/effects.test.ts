@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Recording, Settings } from "./api";
-import { effects, spoken, wouldDelete } from "./effects";
+import { discord, effects, spoken, wouldDelete } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -36,4 +36,12 @@ test("a smaller limit takes the oldest, but not favorites or the newest", () => 
   expect(ids(100)).toEqual([]);
   expect(ids(90)).toEqual([3]);
   expect(ids(10)).toEqual([3, 1]);
+});
+
+test("says what a Discord copy will look like", () => {
+  expect(discord(30_000, 75e6, false).effect).toContain("sharp");
+  expect(discord(6_000, 15e6, false).effect).toContain("as it is");
+  expect(discord(6_000, 15e6, true).effect).toContain("19 MB");
+  expect(discord(480_000, 1e9, false).fits).toBe(true);
+  expect(discord(480_001, 1e9, false).fits).toBe(false);
 });

@@ -31,6 +31,15 @@
     if (folder) set({ recordings_dir: folder });
   }
 
+  let checking = $state(false);
+  /** Someone asked, and there was nothing newer. */
+  let looked = $state(false);
+  async function checkNow() {
+    checking = true;
+    await attempt(async () => (looked = !(await api.checkForUpdate())));
+    checking = false;
+  }
+
   async function setLimit(storage_limit_gb: number) {
     smallerLimit = undefined;
     if (wouldDelete(snap.recordings, storage_limit_gb).length) smallerLimit = storage_limit_gb;
@@ -239,8 +248,31 @@
 </section>
 
 <section class="settle" style:--i={6}>
-  <h2>Help</h2>
+  <h2>openclip</h2>
   <div>
+    {#snippet updates()}
+      <div class="updates">
+        <Switch
+          label="Check for updates"
+          checked={s.check_updates}
+          onchange={(check_updates) => set({ check_updates })}
+        />
+        {#if snap.update}
+          <button class="button" onclick={() => attempt(api.openUpdate)}>
+            Get {snap.update.version}
+          </button>
+        {:else}
+          <button class="button quiet" disabled={checking} onclick={checkNow}>
+            {checking ? "Checking" : "Check now"}
+          </button>
+        {/if}
+      </div>
+    {/snippet}
+    {@render row(
+      "Check for updates",
+      looked ? `You have ${snap.version}, the newest version.` : effect.updates,
+      updates,
+    )}
     {#snippet tour()}
       <button class="button" onclick={onreplay}>Replay tour</button>
     {/snippet}
@@ -251,6 +283,7 @@
 {#if snap.status.encoder}
   <p class="mono muted encoder">Encoder {snap.status.encoder}</p>
 {/if}
+<p class="mono muted encoder">Version {snap.version}</p>
 
 <style>
   h1 {
@@ -298,6 +331,12 @@
     font-size: 13px;
     line-height: 1.5;
     animation: settle-in 420ms var(--settle);
+  }
+  .updates {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 40px;
   }
   .spot {
     display: inline-block;

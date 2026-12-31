@@ -3,11 +3,13 @@
 use crate::{
     app::{self, Action, AppState, Problems},
     hotkeys,
+    update::{self, Update},
 };
-use openclip_core::{controller::Status, library::Recording, settings::Settings};
+use openclip_core::{controller::Status, library::Recording, settings::Settings, shrink::Cancel};
 use serde::Serialize;
-use std::path::PathBuf;
-use tauri::{AppHandle, Manager, State};
+use std::{path::PathBuf, sync::Arc};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 type Reply<T> = Result<T, String>;
 
@@ -24,6 +26,9 @@ pub struct Snapshot {
     /// Hotkeys have to be set up in the desktop's own settings.
     wayland: bool,
     windows: bool,
+    version: &'static str,
+    /// A newer openclip, if one was found.
+    update: Option<Update>,
 }
 
 #[tauri::command(async)]
@@ -40,6 +45,8 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         has_ffmpeg: c.has_ffmpeg(),
         wayland: hotkeys::is_wayland(),
         windows: cfg!(windows),
+        version: env!("CARGO_PKG_VERSION"),
+        update: state.update.lock().unwrap().clone(),
     }
 }
 
@@ -88,6 +95,89 @@ pub fn delete(app: AppHandle, id: u64) -> Reply<()> {
 #[tauri::command(async)]
 pub fn trim(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> Reply<Recording> {
     edit(&app, |s| s.controller.trim(id, start_ms, end_ms))
+}
+
+#[derive(Serialize)]
+pub struct DiscordCopy {
+    size_bytes: u64,
+    /// Whether it can be pasted right away.
+    on_clipboard: bool,
+}
+
+/// Makes a copy that Discord takes and puts it on the clipboard. Sends "shrinking" with how far
+/// along it is, from 0 to 1.
+#[tauri::command(async)]
+pub fn copy_for_discord(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> Reply<DiscordCopy> {
+    let state = app.state::<AppState>();
+    let cancel = Arc::new(Cancel::default());
+    {
+        let mut running = state.shrinking.lock().unwrap();
+        if running.is_some() {
+            return Err("another copy is still being made".into());
+        }
+        *running = Some(cancel.clone());
+    }
+    let result = state.controller.copy_for_discord(id, (start_ms, end_ms), &cancel, |done| {
+        let _ = app.emit("shrinking", done);
+    });
+    *state.shrinking.lock().unwrap() = None;
+    let path = result.map_err(|e| {
+        log::warn!("no copy for Discord: {e}");
+        e.to_string()
+    })?;
+    let size_bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    let on_clipboard = match put_on_clipboard(&path) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("could not put the copy on the clipboard: {e}");
+            false
+        }
+    };
+    *state.discord_copy.lock().unwrap() = Some(path);
+    Ok(DiscordCopy { size_bytes, on_clipboard })
+}
+
+fn put_on_clipboard(path: &PathBuf) -> Result<(), arboard::Error> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    clipboard.set().file_list(&[path])?;
+    // On Linux what's on the clipboard is gone once the program lets go of it.
+    #[cfg(target_os = "linux")]
+    {
+        static HELD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+        *HELD.lock().unwrap() = Some(clipboard);
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn cancel_discord_copy(state: State<AppState>) {
+    if let Some(cancel) = &*state.shrinking.lock().unwrap() {
+        cancel.cancel();
+    }
+}
+
+/// Shows the last copy in the file manager. The window can't name a file of its own.
+#[tauri::command(async)]
+pub fn show_discord_copy(app: AppHandle) -> Reply<()> {
+    let path = app.state::<AppState>().discord_copy.lock().unwrap().clone();
+    let path = path.ok_or("there is no copy to show")?;
+    app.opener().reveal_item_in_dir(path).map_err(|e| e.to_string())
+}
+
+/// Returns whether there is a newer version.
+#[tauri::command(async)]
+pub fn check_for_update(app: AppHandle) -> Reply<bool> {
+    update::check(&app).map_err(|e| {
+        log::warn!("checking for updates: {e}");
+        "openclip couldn't reach GitHub".to_owned()
+    })
+}
+
+#[tauri::command(async)]
+pub fn open_update(app: AppHandle) -> Reply<()> {
+    let update = app.state::<AppState>().update.lock().unwrap().clone();
+    let url = update.ok_or("there is no update")?.url;
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// While the window listens for a new hotkey, the current ones must not fire.

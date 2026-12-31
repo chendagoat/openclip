@@ -29,7 +29,13 @@
   let cuts = $state(0);
   let touring = $state(false);
   let main = $state<HTMLElement>();
-  let toast = $state<{ text: string; note?: string; bad?: boolean; watch?: number }>();
+  let copy = $state<{ id: number; done: number }>();
+  let toast = $state<{
+    text: string;
+    note?: string;
+    bad?: boolean;
+    action?: { name: string; run: () => void };
+  }>();
   let toastTimer: ReturnType<typeof setTimeout>;
 
   const on = (shelf: Shelf, r: Recording) =>
@@ -83,6 +89,21 @@
     attempt(() => api.updateSettings({ ...$state.snapshot(snap!.settings), toured: true }));
   }
 
+  async function copyForDiscord(id: number, start: number, end: number) {
+    copy = { id, done: 0 };
+    try {
+      const made = await api.copyForDiscord(id, start, end);
+      say({
+        text: made.on_clipboard ? "Copied. Paste it in Discord." : "Ready for Discord",
+        note: size(made.size_bytes),
+        action: { name: "Show file", run: () => attempt(api.showDiscordCopy) },
+      });
+    } catch (e) {
+      if (e !== "cancelled") say({ text: "That didn't work", note: String(e), bad: true });
+    }
+    copy = undefined;
+  }
+
   function watch(id: number) {
     toast = undefined;
     openId = id;
@@ -97,8 +118,11 @@
         say({
           text: r.kind === "clip" ? "Clip saved" : "Session saved",
           note: `${duration(r.duration_ms)}, ${size(r.size_bytes)}`,
-          watch: r.id,
+          action: openId === undefined ? { name: "Watch", run: () => watch(r.id) } : undefined,
         });
+      }),
+      listen<number>("shrinking", ({ payload: done }) => {
+        if (copy) copy.done = done;
       }),
       listen<string>("failed", (e) =>
         say({ text: "That didn't work", note: e.payload, bad: true }),
@@ -128,6 +152,11 @@
         >
       </nav>
       <div class="space">
+        {#if snap.update}
+          <button class="button update settle" onclick={() => attempt(api.openUpdate)}>
+            Get openclip {snap.update.version}
+          </button>
+        {/if}
         {#if snap.settings.storage_limit_gb}
           <div class="meter" aria-hidden="true"><i style:transform={`scaleX(${full})`}></i></div>
         {/if}
@@ -227,6 +256,9 @@
         recording={open}
         {mediaUrl}
         canTrim={snap.has_ffmpeg}
+        copying={copy?.id === open.id ? copy.done : undefined}
+        copyBusy={!!copy && copy.id !== open.id}
+        oncopy={(start, end) => copyForDiscord(open.id, start, end)}
         {attempt}
         onsaved={async (clip) => {
           await refresh();
@@ -258,8 +290,8 @@
           <span class={["muted", { mono: !toast.bad }]}>{toast.note}</span>
         {/if}
       </div>
-      {#if toast.watch !== undefined && !open}
-        <button class="button quiet" onclick={() => watch(toast!.watch!)}>Watch</button>
+      {#if toast.action}
+        <button class="button quiet" onclick={toast.action.run}>{toast.action.name}</button>
       {/if}
     </div>
   {/key}
@@ -326,6 +358,13 @@
   .space {
     margin-top: auto;
     padding: 0 12px;
+  }
+  .update {
+    width: calc(100% + 24px);
+    margin: 0 -12px 20px;
+    background: var(--amber-tint);
+    border-color: var(--hairline-warm);
+    color: var(--amber);
   }
   .meter {
     height: 4px;

@@ -23,6 +23,7 @@ export interface Settings {
   session_hotkey: string;
   storage_limit_gb: number;
   start_buffer_on_launch: boolean;
+  check_updates: boolean;
   started: boolean;
   toured: boolean;
   wayland_token: string | null;
@@ -47,6 +48,13 @@ export interface Snapshot {
   has_ffmpeg: boolean;
   wayland: boolean;
   windows: boolean;
+  version: string;
+  update: { version: string } | null;
+}
+
+export interface DiscordCopy {
+  size_bytes: number;
+  on_clipboard: boolean;
 }
 
 export const api = {
@@ -60,6 +68,12 @@ export const api = {
   remove: (id: number) => invoke("delete", { id }),
   trim: (id: number, startMs: number, endMs: number) =>
     invoke<Recording>("trim", { id, startMs, endMs }),
+  copyForDiscord: (id: number, startMs: number, endMs: number) =>
+    invoke<DiscordCopy>("copy_for_discord", { id, startMs, endMs }),
+  cancelDiscordCopy: () => invoke("cancel_discord_copy"),
+  showDiscordCopy: () => invoke("show_discord_copy"),
+  checkForUpdate: () => invoke<boolean>("check_for_update"),
+  openUpdate: () => invoke("open_update"),
   pauseHotkeys: () => invoke("pause_hotkeys"),
   resumeHotkeys: () => invoke("resume_hotkeys"),
 };

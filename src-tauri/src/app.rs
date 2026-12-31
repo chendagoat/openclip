@@ -1,8 +1,11 @@
-use crate::{commands, hotkeys, media_server::MediaServer, tray};
-use openclip_core::{controller::Controller, library::Recording};
+use crate::{commands, hotkeys, media_server::MediaServer, tray, update};
+use openclip_core::{controller::Controller, library::Recording, shrink::Cancel};
 use openclip_engine::{ObsRecorder, RecorderConfig};
 use serde::Serialize;
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub struct AppState {
@@ -10,6 +13,10 @@ pub struct AppState {
     pub media: MediaServer,
     /// Problems that last until fixed, such as a hotkey another program owns.
     pub problems: Mutex<Problems>,
+    /// Stops the copy for Discord that is being made, if one is.
+    pub shrinking: Mutex<Option<Arc<Cancel>>>,
+    pub discord_copy: Mutex<Option<PathBuf>>,
+    pub update: Mutex<Option<update::Update>>,
 }
 
 #[derive(Default, Clone, Serialize)]
@@ -33,6 +40,7 @@ pub fn run() {
             None => show_window(app),
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
@@ -44,6 +52,11 @@ pub fn run() {
             commands::set_favorite,
             commands::delete,
             commands::trim,
+            commands::copy_for_discord,
+            commands::cancel_discord_copy,
+            commands::show_discord_copy,
+            commands::check_for_update,
+            commands::open_update,
             commands::pause_hotkeys,
             commands::resume_hotkeys,
         ])
@@ -55,6 +68,9 @@ pub fn run() {
                 media: MediaServer::start(controller.clone())?,
                 controller,
                 problems: Mutex::default(),
+                shrinking: Mutex::default(),
+                discord_copy: Mutex::default(),
+                update: Mutex::default(),
             });
             if let Err(e) = tray::create(app.handle()) {
                 log::warn!("no tray icon: {e}");
@@ -65,6 +81,7 @@ pub fn run() {
             }
             let handle = app.handle().clone();
             std::thread::spawn(move || load_engine(&handle));
+            update::watch(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -79,7 +96,11 @@ pub fn run() {
         .run(|app, event| match event {
             RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
             RunEvent::Exit => {
-                if let Err(e) = app.state::<AppState>().controller.stop() {
+                let state = app.state::<AppState>();
+                if let Some(cancel) = &*state.shrinking.lock().unwrap() {
+                    cancel.cancel();
+                }
+                if let Err(e) = state.controller.stop() {
                     log::warn!("while closing: {e}");
                 }
             }

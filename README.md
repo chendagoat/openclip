@@ -6,8 +6,10 @@ seconds of play in memory. Press a hotkey and they become a clip.
 - **Clips:** F8 saves the last 30 seconds. The length is up to you, from 15 seconds to 5 minutes.
 - **Sessions:** F9 starts and stops a full recording. You can still save clips while it runs.
 - **Library:** watch, trim, rename, favorite and delete. Trims are instant and keep full quality.
+- **Copy for Discord:** makes a copy under 19 MB, trimmed how you like, ready to paste.
 - **Storage limit:** the oldest recordings make room for new ones. Favorites are never deleted.
-- **Private:** no account, ads, uploads or telemetry.
+- **Private:** no account, ads, uploads or telemetry. Twice a day openclip asks GitHub if there's a newer version,
+  which you can turn off in Settings. It says nothing about you.
 
 This is an early version. Automatic highlights are not here yet, and only Windows has an installer.
 
@@ -23,7 +25,7 @@ To update, run the newer installer. It replaces the app and nothing else, becaus
 |---|---|---|---|
 | The app | `%LOCALAPPDATA%\openclip` | replaced | removed |
 | Settings, clip titles, thumbnails | `%APPDATA%\io.github.chendagoat.openclip` | kept | kept, unless you tick the box |
-| Clips and sessions | `Videos\openclip`, or the folder you chose | kept | kept |
+| Clips, sessions and Discord copies | `Videos\openclip`, or the folder you chose | kept | kept |
 
 What the installer does, all of it:
 
