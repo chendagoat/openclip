@@ -73,6 +73,10 @@ impl Controller {
                 log::warn!("could not look for recordings in {}: {e}", dir.display());
             }
         }
+        // Someone with recordings already knows their way around.
+        if !lock(&this.library).list().is_empty() {
+            lock(&this.settings).welcomed = true;
+        }
         Ok(this)
     }
 
@@ -444,6 +448,16 @@ mod tests {
         drop(c);
         let c = Controller::open(&dir.path().join("data"), dir.path()).unwrap();
         assert_eq!(c.settings().wayland_token.as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn the_first_screen_is_only_for_an_empty_library() {
+        let (dir, c, _) = controller();
+        assert!(!c.settings().welcomed);
+        c.start().unwrap();
+        c.save_clip().unwrap();
+        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        assert!(c.settings().welcomed);
     }
 
     #[test]

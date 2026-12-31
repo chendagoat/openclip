@@ -16,6 +16,10 @@
   },
   "bundle": {
     "active": false,
+    "publisher": "openclip",
+    "homepage": "https://github.com/chendagoat/openclip",
+    "copyright": "GPL-3.0-or-later",
+    "shortDescription": "Game clipping",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"]
   }
 }

@@ -9,6 +9,7 @@
   import Player from "./Player.svelte";
   import Recorder from "./Recorder.svelte";
   import SettingsPage from "./SettingsPage.svelte";
+  import Welcome from "./Welcome.svelte";
 
   type Shelf = "all" | "clip" | "session" | "favorite";
   const shelves: { id: Shelf; name: string; empty: string }[] = [
@@ -98,7 +99,9 @@
   });
 </script>
 
-{#if snap}
+{#if snap && !snap.settings.welcomed}
+  <Welcome {snap} {attempt} />
+{:else if snap}
   <div class="app">
     <aside>
       <p class="name">openclip</p>

@@ -98,7 +98,7 @@ fn load_engine(app: &AppHandle) {
             plugin_config_dir: app.path().app_data_dir()?.join("obs"),
         })?;
         controller.set_recorder(Box::new(recorder));
-        if controller.settings().start_buffer_on_launch {
+        if controller.settings().starts_by_itself() {
             controller.start()?;
         }
         Ok(())

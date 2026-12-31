@@ -29,6 +29,8 @@ pub struct Settings {
     /// 0 means no limit.
     pub storage_limit_gb: u32,
     pub start_buffer_on_launch: bool,
+    /// The first screen has been answered. Until then nothing records by itself.
+    pub welcomed: bool,
     /// Lets Wayland reuse the screen picked last time instead of asking again.
     pub wayland_token: Option<String>,
 }
@@ -48,6 +50,7 @@ impl Default for Settings {
             session_hotkey: "F9".into(),
             storage_limit_gb: 50,
             start_buffer_on_launch: true,
+            welcomed: false,
             wayland_token: None,
         }
     }
@@ -70,6 +73,11 @@ impl Settings {
         // H.264 needs even dimensions.
         self.output_height = self.output_height.map(|h| h.clamp(360, 4320) & !1);
         self
+    }
+
+    /// Whether to record as soon as openclip opens.
+    pub fn starts_by_itself(&self) -> bool {
+        self.welcomed && self.start_buffer_on_launch
     }
 
     pub fn storage_limit_bytes(&self) -> Option<u64> {
@@ -129,6 +137,16 @@ mod tests {
         .sanitized();
         assert_eq!((s.buffer_seconds, s.fps, s.bitrate_kbps), (5, 240, 1_000));
         assert_eq!(s.output_height, Some(720));
+    }
+
+    #[test]
+    fn nothing_records_by_itself_before_the_first_screen_is_answered() {
+        let mut s = Settings::default();
+        assert!(!s.starts_by_itself());
+        s.welcomed = true;
+        assert!(s.starts_by_itself());
+        s.start_buffer_on_launch = false;
+        assert!(!s.starts_by_itself());
     }
 
     #[test]

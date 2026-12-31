@@ -1,0 +1,121 @@
+# Installs openclip the way a person would get it, saves a clip, updates, and uninstalls, checking
+# that clips and settings outlive all of it. It writes to the real settings folder and closes
+# openclip, so it only runs on a build server.
+$ErrorActionPreference = 'Stop'
+if (-not $env:CI) { throw 'This changes the openclip on this PC, so it only runs on a build server.' }
+Set-Location (Split-Path $PSScriptRoot)
+
+$setup = (Get-Item target\release\bundle\nsis\*-setup.exe).FullName
+$app = "$env:LOCALAPPDATA\openclip"
+$data = "$env:APPDATA\io.github.chendagoat.openclip"
+$clips = Join-Path ([Environment]::GetFolderPath('MyVideos')) 'openclip'
+$startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\openclip.lnk"
+$desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'openclip.lnk'
+$registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openclip'
+
+function Check($what, $ok) {
+    if (-not $ok) { throw "FAILED: $what" }
+    Write-Host "ok: $what"
+}
+
+function RunAndWait($program, $arguments) {
+    $p = Start-Process $program $arguments -Wait -PassThru
+    Check "$(Split-Path -Leaf $program) $arguments" ($p.ExitCode -eq 0)
+}
+
+function WaitFor($what, [scriptblock]$test) {
+    foreach ($i in 1..60) {
+        if (& $test) { Write-Host "ok: $what"; return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "FAILED: $what"
+}
+
+function Window { @(Get-Process openclip -ErrorAction SilentlyContinue | ForEach-Object MainWindowTitle) -contains 'openclip' }
+
+function Clips { @(Get-ChildItem $clips -Filter *.mp4 -ErrorAction SilentlyContinue) }
+
+# Path and contents of everything that must not change.
+function Kept {
+    Get-ChildItem -Recurse -File $clips, "$data\settings.json", "$data\library.json", "$app\my own clip.mp4" |
+        Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }
+}
+
+function Same($what, $before) { Check $what (-not (Compare-Object $before (Kept))) }
+
+# Only what Windows itself puts on the path, so a file missing from the installer is noticed.
+$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+
+Write-Host "`n== Install"
+RunAndWait $setup '/S'
+foreach ($file in 'openclip.exe', 'obs.dll', 'vcruntime140.dll', 'tools\ffmpeg.exe', 'data\libobs\default.effect', 'LICENSE.txt', 'third-party.txt') {
+    Check "$file is installed" (Test-Path "$app\$file")
+}
+$shell = New-Object -ComObject WScript.Shell
+foreach ($link in $startMenu, $desktop) {
+    Check "$link opens it" ($shell.CreateShortcut($link).TargetPath -eq "$app\openclip.exe")
+}
+$entry = Get-ItemProperty $registry
+Check 'Installed apps lists it with a name, version and publisher' `
+    ($entry.DisplayName -eq 'openclip' -and $entry.DisplayVersion -and $entry.Publisher -eq 'openclip')
+$run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+Check 'nothing was set to start with Windows' (-not $run.openclip)
+Check 'the installer made no settings and no clips folder' (-not (Test-Path $data) -and -not (Test-Path $clips))
+
+Write-Host "`n== First run"
+Start-Process $startMenu
+WaitFor 'its window opens from the Start menu' { Window }
+Start-Sleep 8
+Start-Process "$app\openclip.exe" '--save-clip'
+Start-Sleep 4
+Check 'nothing is recorded before the first screen is answered' (-not (Clips))
+Stop-Process -Name openclip
+Start-Sleep 1
+
+Write-Host "`n== Save a clip"
+New-Item -ItemType Directory -Force $data | Out-Null
+[IO.File]::WriteAllText("$data\settings.json", '{"capture":"screen","welcomed":true,"buffer_seconds":45}')
+Start-Process $desktop
+WaitFor 'its window opens from the desktop' { Window }
+Start-Sleep 12
+Start-Process "$app\openclip.exe" '--save-clip'
+WaitFor 'a clip is saved in Videos' { (Clips) -and (Test-Path "$data\library.json") }
+Start-Sleep 3
+$clip = (Clips)[0].FullName
+$stats = & "$app\tools\ffmpeg.exe" -loglevel error -ss 1 -i $clip -an -frames:v 1 -vf 'signalstats,metadata=print:file=-' -f null -
+$brightest = [int](($stats | Select-String 'YMAX=(\d+)').Matches[0].Groups[1].Value)
+Check "the clip shows a picture (brightest pixel $brightest)" ($brightest -gt 100)
+
+Write-Host "`n== Update while it runs"
+# The worst place to keep a clip, and the test of a careful uninstaller.
+Copy-Item $clip "$app\my own clip.mp4"
+$before = Kept
+Set-Content "$app\third-party.txt" 'an old version of this file'
+Set-ItemProperty $registry DisplayVersion '0.0.1'
+RunAndWait $setup '/S'
+Check 'the old openclip was closed' (-not (Get-Process openclip -ErrorAction SilentlyContinue))
+Check 'its files are the new ones' ((Get-Item "$app\third-party.txt").Length -gt 100)
+Check 'the version is the new one' ((Get-ItemProperty $registry).DisplayVersion -eq $entry.DisplayVersion)
+Same 'clips, settings and library are the same after the update' $before
+Start-Process $startMenu
+WaitFor 'the updated openclip opens' { Window }
+Stop-Process -Name openclip
+Start-Sleep 1
+
+Write-Host "`n== Uninstall"
+$before = Kept
+RunAndWait "$app\uninstall.exe" '/S'
+WaitFor 'openclip is gone' { -not (Test-Path "$app\openclip.exe") -and -not (Test-Path "$app\uninstall.exe") }
+WaitFor 'Installed apps no longer lists it' { -not (Test-Path $registry) }
+Check 'both shortcuts are gone' (-not (Test-Path $startMenu) -and -not (Test-Path $desktop))
+Same 'clips, settings and library are the same after uninstalling' $before
+Remove-Item "$app\my own clip.mp4"
+$left = @(Get-ChildItem -Recurse -File $app -ErrorAction SilentlyContinue)
+Check "no files are left behind $left" (-not $left)
+
+Write-Host "`n== Uninstall with the box for settings ticked"
+RunAndWait $setup '/S'
+Check 'installing again finds the old settings' (Test-Path "$data\settings.json")
+RunAndWait "$app\uninstall.exe" '/S /DELETEAPPDATA'
+WaitFor 'settings are gone' { -not (Test-Path $data) }
+Check 'the clip is still there' (Test-Path $clip)

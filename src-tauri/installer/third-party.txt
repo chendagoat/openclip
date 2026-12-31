@@ -1,0 +1,16 @@
+openclip comes with these programs. Each belongs to its own authors.
+
+OBS Studio's recording engine and plugins
+  License: GPL-2.0-or-later
+  Source:  https://github.com/obsproject/obs-studio
+
+FFmpeg (tools\ffmpeg.exe), which trims clips and makes thumbnails
+  License: GPL-3.0-or-later
+  Source:  https://github.com/FFmpeg/FFmpeg
+  Build:   https://github.com/BtbN/FFmpeg-Builds
+
+Microsoft Visual C++ runtime (msvcp140*.dll, vcruntime140*.dll, concrt140.dll)
+  License: https://visualstudio.microsoft.com/license-terms/
+
+openclip itself is GPL-3.0-or-later. See LICENSE.txt.
+Source: https://github.com/chendagoat/openclip

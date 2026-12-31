@@ -9,7 +9,31 @@ seconds of play in memory. Press a hotkey and they become a clip.
 - **Storage limit:** the oldest recordings make room for new ones. Favorites are never deleted.
 - **Private:** no account, ads, uploads or telemetry.
 
-This is an early version. Automatic highlights and installers are not here yet.
+This is an early version. Automatic highlights are not here yet, and only Windows has an installer.
+
+## Install it on Windows
+
+Run `openclip_<version>_x64-setup.exe`. It installs for you alone, so Windows doesn't ask for an
+administrator. The installer isn't signed yet, so Windows may say it doesn't recognize it. Choose **More
+info**, then **Run anyway**.
+
+To update, run the newer installer. It replaces the app and nothing else, because your things live elsewhere:
+
+| | Where | Update | Uninstall |
+|---|---|---|---|
+| The app | `%LOCALAPPDATA%\openclip` | replaced | removed |
+| Settings, clip titles, thumbnails | `%APPDATA%\io.github.chendagoat.openclip` | kept | kept, unless you tick the box |
+| Clips and sessions | `Videos\openclip`, or the folder you chose | kept | kept |
+
+What the installer does, all of it:
+
+- Copies the app, with the recording parts of OBS, ffmpeg and Microsoft's C++ runtime next to it.
+  `third-party.txt` there lists them.
+- Adds a Start menu shortcut, an entry under Installed apps, and a desktop shortcut if you leave that ticked.
+- Downloads WebView2 from Microsoft, only if Windows doesn't have it already. It says so when it does.
+
+It doesn't start openclip with Windows, and openclip records nothing until you start the recorder on its first
+screen.
 
 ## What works where
 
@@ -26,7 +50,18 @@ that runs `openclip --save-clip`, and one that runs `openclip --toggle-session`.
 **Linux:** openclip uses the OBS Studio installed on your system. Its streaming plugin may download OBS's
 public list of streaming services when openclip starts. Nothing about you or your clips is sent.
 
-## Build it
+## Build the Windows installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+You need [Rust](https://rustup.rs), [Node](https://nodejs.org) 22 or later, and the
+[Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with "Desktop
+development with C++". The script says so if one is missing. It downloads OBS and ffmpeg itself, and prints
+where the installer is. For a new version, change `version` in the top `Cargo.toml` first.
+
+## Build it for development
 
 You need [Rust](https://rustup.rs), Node 22 or later, [ffmpeg](https://ffmpeg.org), and the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
