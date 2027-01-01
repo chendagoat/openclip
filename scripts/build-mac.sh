@@ -25,7 +25,9 @@ fi
 
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 work=$PWD/target/mac
-step() { printf '\n== %s\n' "$1"; }
+step() { now=$1; printf '\n== %s\n' "$1"; }
+# GitHub shows this next to the failed step, also to people who can't open the log.
+if [ -n "${CI:-}" ]; then trap 'echo "::error::build-mac.sh stopped at: ${now:-the start}, line $LINENO"' ERR; fi
 
 step 'Checking what is installed'
 missing=()
@@ -135,7 +137,12 @@ ditto "$app" "$work/image/openclip.app"
 ln -s /Applications "$work/image/Applications"
 dmg=target/release/bundle/dmg/openclip_${version}_$arch.dmg
 rm -f target/release/bundle/dmg/*
-hdiutil create -volname openclip -srcfolder "$work/image" -format UDZO -ov "$dmg"
+# Something else on the Mac, such as its virus scanner, can hold on to it for a moment.
+for try in 1 2 3 4 5; do
+  if hdiutil create -volname openclip -srcfolder "$work/image" -format UDZO -ov "$dmg"; then break; fi
+  if [ "$try" = 5 ]; then false; fi
+  sleep 10
+done
 
 step 'Done'
 ls -lh "$PWD/$dmg"
