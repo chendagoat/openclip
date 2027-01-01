@@ -2,6 +2,11 @@
 # that clips and settings outlive all of it. It writes to the real settings folder and closes
 # openclip, so it only runs on a build server.
 $ErrorActionPreference = 'Stop'
+# GitHub shows this next to the failed step, also to people who can't open the log.
+trap {
+    Write-Host "::error::$("$_`n$($_.ScriptStackTrace)" -replace '%', '%25' -replace "`r" -replace "`n", '%0A')"
+    exit 1
+}
 if (-not $env:CI) { throw 'This changes the openclip on this PC, so it only runs on a build server.' }
 Set-Location (Split-Path $PSScriptRoot)
 
@@ -112,8 +117,9 @@ Check 'the game was asked to report kills' (Test-Path $reports)
 Check 'Geometry Dash got openclip''s part of it' ((Get-Item $mod).Length -gt 0)
 Start-Sleep 3
 $clip = (Clips)[0].FullName
-$stats = & "$app\tools\ffmpeg.exe" -loglevel error -ss 1 -i $clip -an -frames:v 1 -vf 'signalstats,metadata=print:file=-' -f null -
-$brightest = [int](($stats | Select-String 'YMAX=(\d+)').Matches[0].Groups[1].Value)
+# Every frame, because the recorder may have run for less than a second.
+$stats = & "$app\tools\ffmpeg.exe" -loglevel error -i $clip -an -vf 'signalstats,metadata=print:file=-' -f null -
+$brightest = ($stats | Select-String 'YMAX=(\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Maximum).Maximum
 Check "the clip shows a picture (brightest pixel $brightest)" ($brightest -gt 100)
 
 Write-Host "`n== Highlights"
