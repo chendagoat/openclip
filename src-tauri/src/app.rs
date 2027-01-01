@@ -5,7 +5,11 @@ use crate::{
     media_server::MediaServer,
     presence, saved, tray, update,
 };
-use openclip_core::{controller::Controller, library::Recording, shrink::Cancel};
+use openclip_core::{
+    controller::{Controller, RoomAsked},
+    library::Recording,
+    shrink::Cancel,
+};
 use openclip_engine::{ObsRecorder, RecorderConfig};
 use serde::Serialize;
 use std::{
@@ -104,6 +108,10 @@ pub fn run() {
             commands::keep_undecided,
             commands::delete_undecided,
             commands::would_delete,
+            commands::make_room,
+            commands::put_off_room,
+            commands::agree_to_limit,
+            commands::close_drive_warning,
             commands::rename,
             commands::set_favorite,
             commands::delete,
@@ -169,6 +177,8 @@ pub fn run() {
             // Looking through Steam's files must not hold up the window.
             std::thread::spawn(move || games.set_up());
             update::watch(app.handle().clone());
+            let handle = app.handle().clone();
+            std::thread::spawn(move || watch_drive(&handle));
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 presence::keep(|| presence::now(&handle.state::<AppState>().controller));
@@ -283,6 +293,56 @@ fn watch_recorder(app: &AppHandle) {
     }
 }
 
+/// What the window has to say by itself about space.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Waiting {
+    /// The drive is almost full.
+    drive: bool,
+    /// A limit is exceeded, and the player hasn't said whether it may delete.
+    room: bool,
+}
+
+/// Whether to open the window now. Once for each of them, and not while `busy` with a game. What is
+/// over is forgotten, so that it can come again.
+fn opens_for(now: Waiting, told: &mut Waiting, busy: bool) -> bool {
+    told.drive &= now.drive;
+    told.room &= now.room;
+    if busy || *told == now {
+        return false;
+    }
+    *told = now;
+    true
+}
+
+/// Looks at the space on the drive and at the limits, with the recorder on or off.
+fn watch_drive(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let controller = &state.controller;
+    let (mut now, mut told) = (Waiting::default(), Waiting::default());
+    let mut look = 0_u32;
+    loop {
+        if controller.check_drive() {
+            changed(app);
+        }
+        let busy = is_something_fullscreen() || state.games.is_playing();
+        now.drive = controller.warns_of_drive();
+        // This one looks at every recording, and nothing would come of it during a game.
+        look = look.wrapping_add(1);
+        if !busy && look % 6 == 1 {
+            now.room = !controller.settings().room_asked
+                && controller.asks_for_room() != RoomAsked::default();
+        }
+        if opens_for(now, &mut told, busy) {
+            changed(app);
+            open_window(app, false);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
 /// Runs an action from a hotkey, the tray or another launch, and tells the window how it went.
 pub fn perform(app: &AppHandle, action: Action) {
     let app = app.clone();
@@ -311,14 +371,27 @@ pub fn perform_now(app: &AppHandle, action: Action) -> openclip_core::Result<Opt
     if result.is_ok() {
         state.problems.lock().unwrap().engine = None;
     }
-    if let Ok(Some(recording)) = &result {
-        let _ = app.emit("saved", recording);
-        // The window says so itself, if the player is looking at it.
+    // The window says so itself, if the player is looking at it.
+    let note = || {
         let main = app.get_webview_window("main");
         let seen = main.is_some_and(|window| saved::is_in_front(&window));
-        if controller.settings().saved_popup && !seen {
-            saved::show(recording, controller.status().condition.blind);
+        controller.settings().saved_popup && !seen
+    };
+    match &result {
+        Ok(Some(recording)) => {
+            let _ = app.emit("saved", recording);
+            if note() {
+                saved::show(recording, controller.status().condition.blind);
+            }
         }
+        Ok(None) if action == Action::ToggleSession => {
+            let room = saved::room(controller.session_room());
+            let _ = app.emit("session", &room);
+            if note() {
+                saved::show_started(room);
+            }
+        }
+        _ => {}
     }
     changed(app);
     result
@@ -435,6 +508,22 @@ fn action_from_args(args: &[String]) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_for_the_game_and_opens_once() {
+        let (none, drive) = (Waiting::default(), Waiting { drive: true, room: false });
+        let both = Waiting { drive: true, room: true };
+        let mut told = none;
+        assert!(!opens_for(none, &mut told, false));
+        assert!(!opens_for(drive, &mut told, true), "never over a game");
+        assert!(!opens_for(both, &mut told, true));
+        assert!(opens_for(both, &mut told, false), "one window for both");
+        assert!(!opens_for(both, &mut told, false));
+        assert!(!opens_for(drive, &mut told, false), "nothing new");
+        assert!(!opens_for(none, &mut told, true), "over while a game is open");
+        assert!(opens_for(drive, &mut told, false), "and then again");
+        assert!(opens_for(both, &mut told, false));
+    }
 
     #[test]
     fn reads_actions_from_a_second_launch() {

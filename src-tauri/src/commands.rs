@@ -7,7 +7,7 @@ use crate::{
     update::{self, Update},
 };
 use openclip_core::{
-    controller::{keep_outside, Moved, Status},
+    controller::{keep_outside, Moved, RoomAsked, Status},
     games::Game,
     library::Recording,
     media::Levels,
@@ -51,6 +51,11 @@ pub struct Snapshot {
     library_damaged: bool,
     /// Videos may still be missing from the library, because openclip just started.
     searching: bool,
+    /// What each limit would delete, if it may not yet.
+    room: RoomAsked,
+    /// What is free on the drive, if that is little, and whether the player still has to be told.
+    drive_low: Option<u64>,
+    drive_warning: bool,
     /// The games that openclip knows and that run on this system.
     games: Vec<Connection>,
     media_url: String,
@@ -105,6 +110,9 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         undecided,
         library_damaged: c.library_damaged(),
         searching: c.is_searching(),
+        room: c.asks_for_room(),
+        drive_low: c.drive_low(),
+        drive_warning: c.warns_of_drive(),
         games: state.games.connections(),
         recordings,
         media_url: state.media.url().to_owned(),
@@ -201,6 +209,30 @@ pub fn delete_undecided(app: AppHandle) -> Reply<()> {
 pub fn would_delete(state: State<AppState>, limit_gb: u32, highlights: bool) -> Amount {
     let (count, bytes) = state.controller.would_delete(limit_gb, highlights);
     Amount { count, bytes }
+}
+
+/// The player lets one limit or both delete the oldest.
+#[tauri::command(async)]
+pub fn make_room(app: AppHandle, storage: bool, highlights: bool) -> Reply<()> {
+    edit(&app, |s| s.controller.make_room(storage, highlights))
+}
+
+/// The player doesn't want to decide about that now.
+#[tauri::command(async)]
+pub fn put_off_room(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.put_off_room())
+}
+
+/// Sets a limit after the player was shown what it deletes.
+#[tauri::command(async)]
+pub fn agree_to_limit(app: AppHandle, limit_gb: u32, highlights: bool) -> Reply<()> {
+    edit(&app, |s| s.controller.agree_to_limit(limit_gb, highlights))
+}
+
+/// The player has read that the drive is almost full.
+#[tauri::command(async)]
+pub fn close_drive_warning(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.close_drive_warning())
 }
 
 #[tauri::command(async)]

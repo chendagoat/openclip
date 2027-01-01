@@ -5,6 +5,7 @@
 //! own way.
 
 use openclip_core::library::{Kind, Recording};
+use std::time::Duration;
 
 /// The two lines it says.
 #[derive(Debug, PartialEq)]
@@ -15,7 +16,29 @@ struct Words {
 
 /// Returns at once. `blind` is whether the picture may be black.
 pub fn show(recording: &Recording, blind: bool) {
-    let words = words(recording, blind);
+    show_words(words(recording, blind));
+}
+
+/// The same for a session that began, with what [`room`] says.
+pub fn show_started(room: String) {
+    show_words(Words { title: "Session started", note: room });
+}
+
+/// For how long a session can run.
+pub fn room(time: Option<Duration>) -> String {
+    let Some(time) = time else { return "It runs until you end it".into() };
+    let minutes = time.as_secs() / 60;
+    let about =
+        |n: u64, unit| format!("Room for about {n} {unit}{}", if n == 1 { "" } else { "s" });
+    match minutes {
+        0 => "There is almost no space left".into(),
+        1..60 => about(minutes, "minute"),
+        60..1440 => about(minutes / 60, "hour"),
+        _ => "Room for more than a day".into(),
+    }
+}
+
+fn show_words(words: Words) {
     std::thread::spawn(move || {
         if let Err(e) = on_screen(&words) {
             log::warn!("could not show that it was saved: {e}");
@@ -423,6 +446,18 @@ mod tests {
         assert_eq!(says(Kind::Session, 3_725_000, false), "Session saved, 1:02:05");
         assert_eq!(says(Kind::Clip, 30_000, true), "Clip saved, It may be black");
         assert_eq!(says(Kind::Session, 90_000, true), "Session saved, 1:30");
+    }
+
+    #[test]
+    fn says_how_much_room_a_session_has() {
+        let says = |minutes: u64| room(Some(Duration::from_secs(minutes * 60 + 59)));
+        assert_eq!(says(0), "There is almost no space left");
+        assert_eq!(says(1), "Room for about 1 minute");
+        assert_eq!(says(59), "Room for about 59 minutes");
+        assert_eq!(says(119), "Room for about 1 hour");
+        assert_eq!(says(600), "Room for about 10 hours");
+        assert_eq!(says(1440), "Room for more than a day");
+        assert!(!room(None).contains("about"));
     }
 
     #[cfg(windows)]
