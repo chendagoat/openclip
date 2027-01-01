@@ -13,33 +13,49 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 pub struct MediaServer {
     url: String,
+    thumbnails_url: String,
 }
 
 impl MediaServer {
+    /// Listens in two places. The window opens only a few connections to each, and a hundred
+    /// thumbnails that are still being made must not keep a video waiting.
     pub fn start(controller: Arc<Controller>) -> io::Result<Self> {
-        let server = Server::http("127.0.0.1:0").map_err(io::Error::other)?;
-        let port = server.server_addr().to_ip().expect("bound to an IP address").port();
-        let mut token = [0u8; 32];
-        getrandom::fill(&mut token).map_err(io::Error::other)?;
-        let token: String = token.iter().map(|b| format!("{b:02x}")).collect();
-        let url = format!("http://127.0.0.1:{port}/{token}");
-        std::thread::spawn(move || {
-            for request in server.incoming_requests() {
-                let (controller, token) = (controller.clone(), token.clone());
-                // The player keeps a connection open per video, so none may hold up the others.
-                std::thread::spawn(move || {
-                    if let Err(e) = answer(request, &controller, &token) {
-                        log::debug!("media request: {e}"); // usually the player hanging up
-                    }
-                });
-            }
-        });
-        Ok(Self { url })
+        Ok(Self { url: listen(controller.clone())?, thumbnails_url: listen(controller)? })
     }
 
     pub fn url(&self) -> &str {
         &self.url
     }
+
+    pub fn thumbnails_url(&self) -> &str {
+        &self.thumbnails_url
+    }
+}
+
+fn listen(controller: Arc<Controller>) -> io::Result<String> {
+    let server = Server::http("127.0.0.1:0").map_err(io::Error::other)?;
+    let port = server.server_addr().to_ip().expect("bound to an IP address").port();
+    let token = random_token()?;
+    let url = format!("http://127.0.0.1:{port}/{token}");
+    std::thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let (controller, token) = (controller.clone(), token.clone());
+            // The player keeps a connection open per video, so none may hold up the others.
+            std::thread::spawn(move || {
+                if let Err(e) = answer(request, &controller, &token) {
+                    log::debug!("media request: {e}"); // usually the player hanging up
+                }
+            });
+        }
+    });
+    Ok(url)
+}
+
+/// What another program can't guess.
+pub fn random_token() -> io::Result<String> {
+    let mut token = [0u8; 32];
+    getrandom::fill(&mut token).map_err(io::Error::other)?;
+    Ok(token.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn answer(request: Request, controller: &Controller, token: &str) -> io::Result<()> {
@@ -53,14 +69,26 @@ fn answer(request: Request, controller: &Controller, token: &str) -> io::Result<
         return request.respond(Response::empty(not_found));
     }
     let (kind, id) = (parts.next(), parts.next().and_then(|id| id.parse().ok()));
+    let track = match parts.next() {
+        Some("game") => 1,
+        Some("microphone") => 2,
+        _ => 0, // everything, which is what the video has
+    };
     let file = match (kind, id) {
         (Some("video"), Some(id)) => controller.recording(id).map(|r| (r.path, "video/mp4")),
         (Some("thumbnail"), Some(id)) => controller.thumbnail(id).map(|p| (p, "image/jpeg")),
+        (Some("sound"), Some(id)) if track > 0 => {
+            controller.sound(id, track).map(|p| (p, "audio/mp4"))
+        }
         _ => return request.respond(Response::empty(not_found)),
     };
     match file {
         Ok((path, mime)) if path.is_file() => send_file(request, &path, mime),
-        _ => request.respond(Response::empty(not_found)),
+        Ok(_) => request.respond(Response::empty(not_found)),
+        Err(e) => {
+            log::warn!("nothing to show or play for {}: {e}", kind.unwrap_or_default());
+            request.respond(Response::empty(not_found))
+        }
     }
 }
 

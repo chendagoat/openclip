@@ -10,6 +10,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
 chrono.workspace = true
+# How much space is left on a drive.
+fs4 = "1.1"
 
 [dev-dependencies]
 tempfile.workspace = true

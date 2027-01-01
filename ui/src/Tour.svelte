@@ -110,7 +110,9 @@
 
   function onkeydown(e: KeyboardEvent) {
     // An open recording, or a hotkey being chosen, has its own use for Esc.
-    if (e.key === "Escape" && !document.querySelector("dialog[open], .listening")) onclose();
+    if (e.key !== "Escape" || document.querySelector("dialog[open], .listening")) return;
+    e.preventDefault(); // or the same press would close the notice that comes after the tour
+    onclose();
   }
 </script>
 

@@ -72,7 +72,15 @@ Check 'nothing is recorded before someone turns the recorder on' (-not (Clips))
 Stop-Process -Name openclip
 Start-Sleep 1
 
-Write-Host "`n== Save a clip"
+Write-Host "`n== Save a clip, on a PC where Counter-Strike 2 was played"
+$steam = "$env:TEMP\a steam"
+$cfg = "$steam\steamapps\common\CS\game\csgo\cfg"
+$reports = "$cfg\gamestate_integration_openclip.cfg"
+New-Item -ItemType Directory -Force $cfg | Out-Null
+Set-Content "$cfg\autoexec.cfg" 'mine'
+Set-Content "$steam\steamapps\appmanifest_730.acf" '"AppState" { "installdir" "CS" "LastPlayed" "1767200000" }'
+New-Item -Force 'HKCU:\Software\Valve\Steam' | Out-Null
+Set-ItemProperty 'HKCU:\Software\Valve\Steam' SteamPath $steam
 New-Item -ItemType Directory -Force $data | Out-Null
 [IO.File]::WriteAllText("$data\settings.json", '{"capture":"screen","started":true,"toured":true,"buffer_seconds":45}')
 Start-Process $desktop
@@ -97,6 +105,7 @@ if (-not (SaveClip)) {
     throw "FAILED: a clip is saved in Videos (with a log: $second)"
 }
 Write-Host 'ok: a clip is saved in Videos'
+Check 'the game was asked to report kills' (Test-Path $reports)
 Start-Sleep 3
 $clip = (Clips)[0].FullName
 $stats = & "$app\tools\ffmpeg.exe" -loglevel error -ss 1 -i $clip -an -frames:v 1 -vf 'signalstats,metadata=print:file=-' -f null -
@@ -145,6 +154,7 @@ Check 'its files are the new ones' ((Get-Item "$app\third-party.txt").Length -gt
 Check 'the version is the new one' ((Get-ItemProperty $registry).DisplayVersion -eq $entry.DisplayVersion)
 Check 'files that openclip no longer has are gone' (-not (Test-Path $dropped | Where-Object { $_ }))
 Same 'clips, settings and library are the same after the update' $before
+Check 'the game still reports kills' (Test-Path $reports)
 Start-Process $startMenu
 WaitFor 'the updated openclip opens' { Window }
 Stop-Process -Name openclip
@@ -152,11 +162,15 @@ Start-Sleep 1
 
 Write-Host "`n== Uninstall"
 $before = Kept
+New-Item -ItemType Directory -Force "$data\sounds", "$data\copies" | Out-Null
+Set-Content "$data\sounds\1-1.m4a", "$data\copies\a.mp4" 'left over'
 RunAndWait "$app\uninstall.exe" '/S'
 WaitFor 'openclip is gone' { -not (Test-Path "$app\openclip.exe") -and -not (Test-Path "$app\uninstall.exe") }
 WaitFor 'Installed apps no longer lists it' { -not (Test-Path $registry) }
 Check 'both shortcuts are gone' (-not (Test-Path $startMenu) -and -not (Test-Path $desktop))
 Same 'clips, settings and library are the same after uninstalling' $before
+Check 'the file for the game is gone, and only that' (-not (Test-Path $reports) -and (Test-Path "$cfg\autoexec.cfg"))
+Check 'sounds and copies are gone' (-not (Test-Path "$data\sounds") -and -not (Test-Path "$data\copies"))
 Remove-Item "$app\my own clip.mp4"
 $left = @(Get-ChildItem -Recurse -File $app -ErrorAction SilentlyContinue)
 Check "no files are left behind $left" (-not $left)

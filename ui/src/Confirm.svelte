@@ -7,7 +7,7 @@
     keep: string;
     go: string;
     onkeep: () => void;
-    ongo: () => void;
+    ongo: () => unknown;
   }
   let { question, effect, keep, go, onkeep, ongo }: Props = $props();
   let safe: HTMLButtonElement;
@@ -24,9 +24,10 @@
     <button
       class="button quiet"
       disabled={busy}
-      onclick={() => {
+      onclick={async () => {
         busy = true;
-        ongo();
+        await ongo();
+        busy = false;
       }}>{go}</button
     >
   </div>

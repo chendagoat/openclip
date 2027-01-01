@@ -44,6 +44,32 @@ fn see_real_pixels() {
     assert_ne!(unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) }, 0);
 }
 
+/// The longest and the shortest time between two frames that follow each other, in seconds.
+/// Editors only keep picture and sound together if all of them are the same.
+fn frame_times(path: &Path) -> (f64, f64) {
+    // Not ffprobe, which openclip doesn't ship.
+    let out = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:v", "-c", "copy", "-f", "framecrc", "-"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    // "#tb 0: 1/15360", and then a line for each frame: stream, decoding time, time, and so on.
+    let unit = text.lines().find_map(|l| l.strip_prefix("#tb 0: 1/")).unwrap();
+    let unit: f64 = unit.trim().parse().unwrap();
+    let frames = text.lines().filter(|l| !l.starts_with('#'));
+    let time = |line: &str| line.split(',').nth(2).unwrap().trim().parse::<i64>().unwrap();
+    let mut times: Vec<i64> = frames.map(time).collect();
+    times.sort_unstable();
+    assert!(times.len() > 30);
+    // Frames are encoded slightly out of order, so the last one can be there without the two that
+    // should have come before it.
+    times.truncate(times.len() - 4);
+    let gaps = || times.windows(2).map(|t| (t[1] - t[0]) as f64 / unit);
+    (gaps().fold(0.0, f64::max), gaps().fold(1.0, f64::min))
+}
+
 // One test, because OBS can only run once per process.
 #[test]
 #[ignore = "needs a display and OBS"]
@@ -76,26 +102,40 @@ fn records_clips_and_sessions() {
     assert!(matches!(rec.start_session(), Err(Error::SessionRunning)));
     sleep(Duration::from_secs(9));
     assert!(rec.is_healthy());
+    assert!(rec.sees_picture());
+    println!("missed frames: {}", rec.missed_frames());
 
     // A clip saved while a session records is about as long as the buffer, not the session.
-    let clip = rec.save_clip().unwrap();
+    let (clip, asked) = rec.save_clip().unwrap();
     let ms = ff.duration_ms(&clip).unwrap();
     assert!((4_000..=7_500).contains(&ms), "clip is {ms} ms");
-    assert!(brightest(&clip) > 100, "clip is black");
+    assert!(brightest(&clip) > 100, "clip is black (is the screen on?)");
+
+    // Another one right away waits for a name of its own, and says when it really saved.
+    let (soon, asked_again) = rec.save_clip().unwrap();
+    assert_ne!(soon, clip);
+    assert!(asked_again - asked >= Duration::from_secs(1));
 
     let session = rec.stop_session().unwrap();
     let ms = ff.duration_ms(&session).unwrap();
-    assert!((8_000..=12_000).contains(&ms), "session is {ms} ms");
-    assert!(brightest(&session) > 100, "session is black");
+    assert!((8_000..=14_000).contains(&ms), "session is {ms} ms");
+    let (gap, _) = frame_times(&session);
+    assert!(gap < 0.5, "saving clips left a gap of {gap} s in the session");
+    assert!(brightest(&session) > 100, "session is black (is the screen on?)");
     assert_intact(&session);
     println!("microphones: {:?}", rec.microphones().unwrap());
     assert_intact(&clip);
+    for file in [&clip, &session] {
+        let (longest, shortest) = frame_times(file);
+        println!("between frames: {shortest} to {longest} s");
+        assert!(longest - shortest < 0.002, "the frame rate changes");
+    }
 
     assert!(rec.is_healthy());
 
     // The buffer keeps going after a session, and new settings apply after a restart.
     sleep(Duration::from_secs(1));
-    let second = rec.save_clip().unwrap();
+    let (second, _) = rec.save_clip().unwrap();
     assert_ne!(second, clip);
     assert_intact(&second);
     rec.stop().unwrap();

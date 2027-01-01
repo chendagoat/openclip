@@ -33,6 +33,7 @@ pub fn watch(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(FIRST);
         loop {
+            app.state::<AppState>().controller.drop_old_copies();
             if app.state::<AppState>().controller.settings().check_updates {
                 if let Err(e) = check(&app) {
                     log::info!("could not check for updates: {e}"); // offline, most likely

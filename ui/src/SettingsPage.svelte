@@ -1,13 +1,14 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
-  import type { Snippet } from "svelte";
+  import { onDestroy } from "svelte";
   import { api, type Microphone, type Moved, type Settings, type Snapshot } from "./api";
-  import { effects, folderEffect, movedMessage, wouldDelete } from "./effects";
-  import { duration, hotkey, size } from "./format";
+  import { effects, folderEffect, movedMessage } from "./effects";
+  import { duration, hotkey } from "./format";
   import Choice from "./Choice.svelte";
-  import Confirm from "./Confirm.svelte";
   import Keys from "./Keys.svelte";
+  import Limit from "./Limit.svelte";
   import Menu from "./Menu.svelte";
+  import Row from "./Row.svelte";
   import Strip from "./Strip.svelte";
   import Switch from "./Switch.svelte";
 
@@ -21,10 +22,6 @@
   const s = $derived(snap.settings);
   let listening = $state<"clip_hotkey" | "session_hotkey">();
   const does = $derived(effects(s, snap.total_bytes));
-  let smallerLimit = $state<number>();
-  const doomed = $derived(
-    smallerLimit === undefined ? [] : wouldDelete(snap.recordings, smallerLimit),
-  );
 
   const set = (change: Partial<Settings>) => attempt(() => api.changeSettings(change));
 
@@ -95,12 +92,6 @@
     checking = false;
   }
 
-  async function setLimit(storage_limit_gb: number) {
-    smallerLimit = undefined;
-    if (wouldDelete(snap.recordings, storage_limit_gb).length) smallerLimit = storage_limit_gb;
-    else await set({ storage_limit_gb });
-  }
-
   function listen(which: "clip_hotkey" | "session_hotkey") {
     listening = which;
     api.pauseHotkeys();
@@ -112,8 +103,10 @@
     api.resumeHotkeys();
   }
 
+  // The hotkeys must work again, however the page is left.
+  onDestroy(stopListening);
+
   function onkeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") smallerLimit = undefined;
     if (!listening) return;
     e.preventDefault();
     if (e.key === "Escape") return stopListening();
@@ -133,25 +126,15 @@
 
 <svelte:window {onkeydown} onblur={stopListening} />
 
-{#snippet row(name: string, effect: string, control: Snippet)}
-  <div class="row">
-    <p class="what">{name}</p>
-    <div>
-      {@render control()}
-      {#key effect}<p class="effect muted">{effect}</p>{/key}
-    </div>
-  </div>
-{/snippet}
-
 <h1 class="settle">Settings</h1>
 {#if snap.status.restart_needed}
   <p class="later settle">Your changes start once this session ends.</p>
 {/if}
 
-<section class="settle" style:--i={1}>
+<section class="group settle" style:--i={1}>
   <h2>Clips</h2>
   <div>
-    {#snippet length()}
+    <Row name="Clip length" effect={does.length}>
       <Choice
         label="Clip length"
         value={s.buffer_seconds}
@@ -159,20 +142,18 @@
         other={(v) => duration(v * 1000)}
         onchange={(buffer_seconds) => set({ buffer_seconds })}
       />
-    {/snippet}
-    {@render row("Clip length", does.length, length)}
-    {#snippet launch()}
+    </Row>
+    <Row name="Recorder on at start" effect={does.launch}>
       <Switch
         label="Record as soon as openclip opens"
         checked={s.start_buffer_on_launch}
         onchange={(start_buffer_on_launch) => set({ start_buffer_on_launch })}
       />
-    {/snippet}
-    {@render row("Recorder on at start", does.launch, launch)}
+    </Row>
   </div>
 </section>
 
-<section class="settle" style:--i={2}>
+<section class="group settle" style:--i={2}>
   <h2>Hotkeys</h2>
   <div>
     {#if snap.wayland}
@@ -182,7 +163,10 @@
       </p>
     {:else}
       {#each [["Save clip", "clip_hotkey", does.clipKey], ["Record session", "session_hotkey", does.sessionKey]] as const as [name, key, result]}
-        {#snippet button()}
+        <Row
+          {name}
+          effect={listening === key ? "Hold Ctrl, Alt or Shift for a combination. Esc leaves it as it was." : result}
+        >
           <button
             class={["button keys", { listening: listening === key }]}
             aria-label={`Change the hotkey for ${name.toLowerCase()}`}
@@ -190,18 +174,17 @@
           >
             {#if listening === key}Press a key{:else if s[key]}<Keys keys={s[key]} />{:else}None{/if}
           </button>
-        {/snippet}
-        {@render row(name, listening === key ? "Hold Ctrl, Alt or Shift for a combination. Esc leaves it as it was." : result, button)}
+        </Row>
       {/each}
     {/if}
   </div>
 </section>
 
-<section class="settle" style:--i={3}>
+<section class="group settle" style:--i={3}>
   <h2>Picture</h2>
   <div>
     {#if snap.windows}
-      {#snippet what()}
+      <Row name="What to record" effect={does.capture}>
         <span class="spot" data-tour="capture">
           <Choice
             label="What to record"
@@ -210,10 +193,9 @@
             onchange={(capture) => set({ capture })}
           />
         </span>
-      {/snippet}
-      {@render row("What to record", does.capture, what)}
+      </Row>
     {/if}
-    {#snippet height()}
+    <Row name="Resolution" effect={does.height}>
       <Choice
         label="Resolution"
         value={s.output_height}
@@ -221,18 +203,16 @@
         other={(v) => `${v}p`}
         onchange={(output_height) => set({ output_height })}
       />
-    {/snippet}
-    {@render row("Resolution", does.height, height)}
-    {#snippet fps()}
+    </Row>
+    <Row name="Frames per second" effect={does.fps}>
       <Choice
         label="Frame rate"
         value={s.fps}
         options={[[30, "30"], [60, "60"], [120, "120"]]}
         onchange={(fps) => set({ fps })}
       />
-    {/snippet}
-    {@render row("Frames per second", does.fps, fps)}
-    {#snippet quality()}
+    </Row>
+    <Row name="Quality, in megabits" effect={does.quality}>
       <Choice
         label="Quality"
         value={s.bitrate_kbps}
@@ -240,23 +220,41 @@
         other={(v) => String(v / 1000)}
         onchange={(bitrate_kbps) => set({ bitrate_kbps })}
       />
-    {/snippet}
-    {@render row("Quality, in megabits", does.quality, quality)}
+    </Row>
   </div>
 </section>
 
-<section class="settle" style:--i={4}>
+<section class="group settle" style:--i={4}>
   <h2>Sound</h2>
   <div>
-    {#snippet game()}
+    <Row name="Game sound" effect={does.game}>
       <Switch
         label="Game sound"
         checked={s.game_audio}
         onchange={(game_audio) => set({ game_audio })}
       />
-    {/snippet}
-    {@render row("Game sound", does.game, game)}
-    {#snippet mic()}
+    </Row>
+    {#if snap.windows && s.game_audio && s.capture === "game"}
+      <Row
+        name="Whose sound"
+        effect={s.only_game_audio
+          ? "Turn this back to Everything if you want your friends' voices in clips."
+          : "Choose Only the game to leave out music and voice chat."}
+      >
+        <Choice
+          label="Whose sound"
+          value={s.only_game_audio}
+          options={[[false, "Everything"], [true, "Only the game"]]}
+          onchange={(only_game_audio) => set({ only_game_audio })}
+        />
+      </Row>
+    {/if}
+    <Row
+      name="Microphone"
+      effect={unplugged
+        ? `${s.microphone_device!.name} isn't plugged in. Your voice is missing until it is.`
+        : does.mic}
+    >
       <div class="side">
         <Switch
           label="Microphone"
@@ -291,21 +289,19 @@
           }}
         />
       {/if}
-    {/snippet}
-    {@render row(
-      "Microphone",
-      unplugged
-        ? `${s.microphone_device!.name} isn't plugged in. Your voice is missing until it is.`
-        : does.mic,
-      mic,
-    )}
+    </Row>
   </div>
 </section>
 
-<section class="settle" style:--i={5}>
+<section class="group settle" style:--i={5}>
   <h2>Storage</h2>
   <div>
-    {#snippet folder()}
+    <Row
+      name="Recordings folder"
+      effect={snap.moving === null
+        ? folderEffect(snap.elsewhere)
+        : "You can keep playing. Each one stays where it was until it's safe in the new folder."}
+    >
       <div class="where">
         <button
           class="button folder"
@@ -316,7 +312,7 @@
           <span class="mono">{snap.recordings_dir}</span>
           <span class="change">Change</span>
         </button>
-        {#if snap.moving === null && snap.recordings.length}
+        {#if snap.moving === null && (snap.recordings.length || snap.undecided.count)}
           <button class="button" disabled={choosing} onclick={moveVideos}>Move videos</button>
         {/if}
         {#if snap.moving === null && snap.elsewhere}
@@ -336,45 +332,26 @@
           </div>
         </div>
       {/if}
-    {/snippet}
-    {@render row(
-      "Recordings folder",
-      snap.moving === null
-        ? folderEffect(snap.elsewhere)
-        : "You can keep playing. Each one stays where it was until it's safe in the new folder.",
-      folder,
-    )}
-    {#snippet limit()}
-      <Choice
+    </Row>
+    <Row name="Space to use, in gigabytes" effect={does.limit}>
+      <Limit
         label="Space to use"
-        value={smallerLimit ?? s.storage_limit_gb}
-        options={[[10, "10"], [25, "25"], [50, "50"], [100, "100"], [250, "250"], [0, "No limit"]]}
-        onchange={setLimit}
+        value={s.storage_limit_gb}
+        options={[10, 25, 50, 100, 250, 0]}
+        {attempt}
+        onset={(storage_limit_gb) => set({ storage_limit_gb })}
       />
-      {#if smallerLimit !== undefined && doomed.length}
-        <div class="ask">
-          <Confirm
-            question={`Make room by deleting ${doomed.length === 1 ? "a recording" : `${doomed.length} recordings`}?`}
-            effect={`${smallerLimit} GB is less than you've kept. Your oldest ${doomed.length === 1 ? "recording" : "recordings"} that aren't favorites would go now, ${size(doomed.reduce((sum, r) => sum + r.size_bytes, 0))} in all, and can't be brought back.`}
-            keep={s.storage_limit_gb ? `Stay at ${s.storage_limit_gb} GB` : "Keep everything"}
-            go={`Delete and use ${smallerLimit} GB`}
-            onkeep={() => (smallerLimit = undefined)}
-            ongo={async () => {
-              await set({ storage_limit_gb: smallerLimit! });
-              smallerLimit = undefined;
-            }}
-          />
-        </div>
-      {/if}
-    {/snippet}
-    {@render row("Space to use, in gigabytes", doomed.length ? "" : does.limit, limit)}
+    </Row>
   </div>
 </section>
 
-<section class="settle" style:--i={6}>
+<section class="group settle" style:--i={6}>
   <h2>openclip</h2>
   <div>
-    {#snippet updates()}
+    <Row
+      name="Check for updates"
+      effect={looked ? `You have ${snap.version}, the newest version.` : does.updates}
+    >
       <div class="updates">
         <Switch
           label="Check for updates"
@@ -391,21 +368,21 @@
           </button>
         {/if}
       </div>
-    {/snippet}
-    {@render row(
-      "Check for updates",
-      looked ? `You have ${snap.version}, the newest version.` : does.updates,
-      updates,
-    )}
-    {#snippet tour()}
+    </Row>
+    <Row name="Tour" effect="Points out each button again, one at a time.">
       <button class="button" onclick={onreplay}>Replay tour</button>
-    {/snippet}
-    {@render row("Tour", "Points out each button again, one at a time.", tour)}
+    </Row>
   </div>
 </section>
 
 {#if snap.status.encoder}
   <p class="mono muted encoder">Encoder {snap.status.encoder}</p>
+  {#if snap.status.encoder === "obs_x264"}
+    <p class="muted encoder">
+      Your processor does the recording, which games need too. If your graphics card can record, a
+      newer driver may bring that back.
+    </p>
+  {/if}
 {/if}
 <p class="mono muted encoder">Version {snap.version}</p>
 
@@ -421,40 +398,6 @@
     padding: 12px 16px;
     background: var(--amber-tint);
     border-radius: 12px;
-  }
-  section {
-    display: grid;
-    grid-template-columns: 104px minmax(0, 720px);
-    gap: 24px;
-    margin-bottom: 40px;
-  }
-  h2 {
-    padding-top: 10px;
-    font-size: 17px;
-    line-height: 1.4;
-  }
-  .row {
-    display: grid;
-    grid-template-columns: 176px minmax(0, 1fr);
-    gap: 8px 24px;
-    padding: 16px 0;
-  }
-  section > div > :global(.row:first-child) {
-    padding-top: 8px;
-  }
-  .row + :global(.row) {
-    border-top: 1px solid var(--hairline);
-  }
-  .what {
-    padding-top: 4px;
-    font-weight: 550;
-  }
-  .effect {
-    max-width: 58ch;
-    margin-top: 6px;
-    font-size: 13px;
-    line-height: 1.5;
-    animation: settle-in 420ms var(--settle);
   }
   .updates {
     display: flex;
@@ -506,10 +449,6 @@
   .spot {
     display: inline-block;
   }
-  .ask {
-    max-width: 440px;
-    margin-top: 12px;
-  }
   .folder {
     max-width: 100%;
     gap: 16px;
@@ -546,13 +485,6 @@
     margin-left: 128px;
   }
   @media (max-width: 960px) {
-    section {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 4px;
-    }
-    .row {
-      grid-template-columns: minmax(0, 1fr);
-    }
     .encoder {
       margin-left: 0;
     }

@@ -2,12 +2,14 @@
 
 use crate::{
     app::{self, Action, AppState, Moving, Problems},
+    game_reports::Connection,
     hotkeys,
     update::{self, Update},
 };
 use openclip_core::{
-    controller::{Moved, Status},
+    controller::{keep_outside, Moved, Status},
     library::Recording,
+    media::Levels,
     settings::{Microphone, Settings},
     shrink::Cancel,
 };
@@ -19,14 +21,36 @@ use tauri_plugin_opener::OpenerExt;
 type Reply<T> = Result<T, String>;
 
 #[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    recording: Recording,
+    highlight: bool,
+}
+
+#[derive(Default, Serialize)]
+pub struct Amount {
+    count: usize,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
 pub struct Snapshot {
     status: Status,
     problems: Problems,
     settings: Settings,
-    recordings: Vec<Recording>,
+    /// Without the ones that wait for an answer.
+    recordings: Vec<Listed>,
     recordings_dir: PathBuf,
+    /// What counts towards the storage limit, which highlights don't.
     total_bytes: u64,
+    /// The same for the highlights' own limit, with those that wait for an answer.
+    highlight_bytes: u64,
+    undecided: Amount,
+    /// Whether any game that openclip knows runs on this system.
+    games: bool,
     media_url: String,
+    /// The same for thumbnails.
+    thumbnails_url: String,
     has_ffmpeg: bool,
     /// Hotkeys have to be set up in the desktop's own settings.
     wayland: bool,
@@ -38,30 +62,51 @@ pub struct Snapshot {
     elsewhere: usize,
     /// How far along moving them is, from 0 to 1, if they are being moved.
     moving: Option<f64>,
+    cs2: Connection,
 }
 
 #[tauri::command(async)]
 pub fn snapshot(state: State<AppState>) -> Snapshot {
     let c = &state.controller;
-    let recordings = c.recordings();
+    let (mut recordings, mut undecided) = (Vec::new(), Amount::default());
+    let (mut total_bytes, mut highlight_bytes) = (0, 0);
+    let all = c.recordings();
+    let mut elsewhere = all.clone();
+    keep_outside(&mut elsewhere, &c.recordings_dir());
+    for recording in all {
+        let highlight = recording.is_highlight();
+        *(if highlight { &mut highlight_bytes } else { &mut total_bytes }) += recording.size_bytes;
+        if recording.undecided {
+            undecided.count += 1;
+            undecided.bytes += recording.size_bytes;
+        } else {
+            recordings.push(Listed { recording, highlight });
+        }
+    }
     let status = c.status();
     let mut problems = state.problems.lock().unwrap().clone();
     problems.engine = problems.engine.or_else(|| status.problem.clone());
     Snapshot {
         status,
         problems,
-        settings: c.settings(),
+        // The secret is between openclip and the game.
+        settings: Settings { cs2_secret: None, ..c.settings() },
         recordings_dir: c.recordings_dir(),
-        total_bytes: recordings.iter().map(|r| r.size_bytes).sum(),
+        total_bytes,
+        highlight_bytes,
+        undecided,
+        games: !cfg!(target_os = "macos"),
         recordings,
         media_url: state.media.url().to_owned(),
+        thumbnails_url: state.media.thumbnails_url().to_owned(),
         has_ffmpeg: c.has_ffmpeg(),
         wayland: hotkeys::is_wayland(),
         windows: cfg!(windows),
         version: env!("CARGO_PKG_VERSION"),
         update: state.update.lock().unwrap().clone(),
-        elsewhere: c.outside(&c.recordings_dir()).len(),
+        elsewhere: elsewhere.len(),
         moving: state.moving.lock().unwrap().as_ref().map(|m| m.done),
+        cs2: state.games.connection(),
     }
 }
 
@@ -100,6 +145,42 @@ pub fn change_settings(
 }
 
 #[tauri::command(async)]
+pub fn switch_cs2_highlights(app: AppHandle, on: bool) -> Reply<()> {
+    let result = app.state::<AppState>().games.switch(on);
+    app::changed(&app);
+    result
+}
+
+/// The player has read that kills are saved and that the recorder turns on with the game.
+#[tauri::command(async)]
+pub fn close_game_notice(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.set_cs2_told())
+}
+
+/// The player has seen their first highlights.
+#[tauri::command(async)]
+pub fn close_first_highlights(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.set_cs2_shown())
+}
+
+#[tauri::command(async)]
+pub fn keep_undecided(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.keep_undecided())
+}
+
+#[tauri::command(async)]
+pub fn delete_undecided(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.delete_undecided())
+}
+
+/// What a storage limit would delete right away.
+#[tauri::command(async)]
+pub fn would_delete(state: State<AppState>, limit_gb: u32, highlights: bool) -> Amount {
+    let (count, bytes) = state.controller.would_delete(limit_gb, highlights);
+    Amount { count, bytes }
+}
+
+#[tauri::command(async)]
 pub fn rename(app: AppHandle, id: u64, title: String) -> Reply<()> {
     edit(&app, |s| s.controller.rename(id, &title))
 }
@@ -115,12 +196,18 @@ pub fn delete(app: AppHandle, id: u64) -> Reply<()> {
 }
 
 #[tauri::command(async)]
-pub fn trim(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> Reply<Recording> {
-    edit(&app, |s| s.controller.trim(id, start_ms, end_ms))
+pub fn trim(
+    app: AppHandle,
+    id: u64,
+    start_ms: u64,
+    end_ms: u64,
+    levels: Levels,
+) -> Reply<Recording> {
+    edit(&app, |s| s.controller.trim(id, (start_ms, end_ms), levels))
 }
 
 #[derive(Serialize)]
-pub struct DiscordCopy {
+pub struct Copied {
     size_bytes: u64,
     /// Whether it can be pasted right away.
     on_clipboard: bool,
@@ -129,7 +216,13 @@ pub struct DiscordCopy {
 /// Makes a copy that Discord takes and puts it on the clipboard. Sends "shrinking" with how far
 /// along it is, from 0 to 1.
 #[tauri::command(async)]
-pub fn copy_for_discord(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> Reply<DiscordCopy> {
+pub fn copy_for_discord(
+    app: AppHandle,
+    id: u64,
+    start_ms: u64,
+    end_ms: u64,
+    levels: Levels,
+) -> Reply<Copied> {
     let state = app.state::<AppState>();
     let cancel = Arc::new(Cancel::default());
     {
@@ -144,18 +237,37 @@ pub fn copy_for_discord(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> 
         }
         *running = Some(cancel.clone());
     }
-    let result = state.controller.copy_for_discord(id, (start_ms, end_ms), &cancel, |done| {
-        let _ = app.emit("shrinking", done);
-    });
+    let result =
+        state.controller.copy_for_discord(id, (start_ms, end_ms), levels, &cancel, |done| {
+            let _ = app.emit("shrinking", done);
+        });
     *state.shrinking.lock().unwrap() = None;
     let copied = offer_copy(&state, result);
     app::finish_closing(&app);
     copied
 }
 
-fn offer_copy(state: &AppState, result: openclip_core::Result<PathBuf>) -> Reply<DiscordCopy> {
+/// Puts a file of this part, in full quality, on the clipboard.
+#[tauri::command(async)]
+pub fn copy_file(
+    state: State<AppState>,
+    id: u64,
+    start_ms: u64,
+    end_ms: u64,
+    levels: Levels,
+) -> Reply<Copied> {
+    offer_copy(&state, state.controller.copy_file(id, (start_ms, end_ms), levels))
+}
+
+/// Whether the game and the microphone can be changed apart from each other.
+#[tauri::command(async)]
+pub fn is_split(state: State<AppState>, id: u64) -> Reply<bool> {
+    state.controller.is_split(id).map_err(|e| e.to_string())
+}
+
+fn offer_copy(state: &AppState, result: openclip_core::Result<PathBuf>) -> Reply<Copied> {
     let path = result.map_err(|e| {
-        log::warn!("no copy for Discord: {e}");
+        log::warn!("nothing to paste: {e}");
         e.to_string()
     })?;
     let size_bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
@@ -166,8 +278,8 @@ fn offer_copy(state: &AppState, result: openclip_core::Result<PathBuf>) -> Reply
             false
         }
     };
-    *state.discord_copy.lock().unwrap() = Some(path);
-    Ok(DiscordCopy { size_bytes, on_clipboard })
+    *state.copied.lock().unwrap() = Some(path);
+    Ok(Copied { size_bytes, on_clipboard })
 }
 
 fn put_on_clipboard(path: &PathBuf) -> Result<(), arboard::Error> {
@@ -191,8 +303,8 @@ pub fn cancel_discord_copy(state: State<AppState>) {
 
 /// Shows the last copy in the file manager. The window can't name a file of its own.
 #[tauri::command(async)]
-pub fn show_discord_copy(app: AppHandle) -> Reply<()> {
-    let path = app.state::<AppState>().discord_copy.lock().unwrap().clone();
+pub fn show_copy(app: AppHandle) -> Reply<()> {
+    let path = app.state::<AppState>().copied.lock().unwrap().clone();
     let path = path.ok_or("there is no copy to show")?;
     app.opener().reveal_item_in_dir(path).map_err(|e| e.to_string())
 }

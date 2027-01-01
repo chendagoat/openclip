@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import type { Recording, Settings } from "./api";
-import { discord, effects, folderEffect, movedMessage, spoken, wouldDelete } from "./effects";
+import type { Settings, Snapshot } from "./api";
+import { discord, effects, folderEffect, highlightDelay, highlightLimit, movedMessage, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -27,23 +27,57 @@ test("the numbers follow the settings", () => {
   expect(effects({ ...settings, game_audio: false }, 0).game).toBe("Clips are silent.");
 });
 
-test("a smaller limit takes the oldest, but not favorites or the newest", () => {
-  const list = [40, 30, 20, 10].map(
-    (gb, i) => ({ id: i, size_bytes: gb * 1e9, favorite: i === 2 }) as Recording,
-  );
-  const ids = (limit: number) => wouldDelete(list, limit).map((r) => r.id);
-  expect(ids(0)).toEqual([]);
-  expect(ids(100)).toEqual([]);
-  expect(ids(90)).toEqual([3]);
-  expect(ids(10)).toEqual([3, 1]);
+test("says that CS2 turns the recorder on too", () => {
+  expect(effects(settings, 0).launch).not.toContain("CS2");
+  const on = effects({ ...settings, cs2_highlights: true }, 0);
+  expect(on.launch).toContain("or open CS2");
+  expect(on.limit).toContain("under Games");
+});
+
+test("warns about what would spoil the next clip", () => {
+  const fine = { blind: false, misses_game: false, slow: false, no_microphone: false, little_space: null };
+  const said = (condition: object, set: object = {}) =>
+    warnings({
+      status: { condition: { ...fine, ...condition } },
+      settings: { ...settings, capture: "game", microphone_device: { id: "1", name: "Yeti" }, ...set },
+    } as Snapshot);
+  expect(said({})).toEqual([]);
+  expect(said({ blind: true })).toEqual([]);
+  expect(said({ misses_game: true })[0].screen).toBe(true);
+  expect(said({ misses_game: true }, { capture: "screen" })[0].screen).toBeUndefined();
+  expect(said({ no_microphone: true })[0].strong).toBe("Yeti isn't plugged in.");
+  expect(said({ little_space: 5e8 })[0].text).toContain("500 MB is left");
+  expect(said({ little_space: 0 })[0].text).toContain("Nothing is left");
+  expect(said({ slow: true, little_space: 0 })).toHaveLength(2);
+});
+
+test("the game alone", () => {
+  const s = { ...settings, only_game_audio: true, capture: "game" } as Settings;
+  expect(effects(s, 0).game).toContain("only the game");
+  expect(effects({ ...s, capture: "screen" }, 0).game).toContain("everything");
+});
+
+test("how late highlights are saved", () => {
+  expect([15, 30, 300].map(highlightDelay)).toEqual([6.75, 21.5, 290]);
+});
+
+test("says what the highlights' limit does", () => {
+  expect(highlightLimit(10, 2e9)).toContain("2.0 GB");
+  expect(highlightLimit(0, 2e9)).toContain("No highlight is ever deleted");
 });
 
 test("says what a Discord copy will look like", () => {
-  expect(discord(30_000, 75e6, false).effect).toContain("sharp");
-  expect(discord(6_000, 15e6, false).effect).toContain("as it is");
-  expect(discord(6_000, 15e6, true).effect).toContain("19 MB");
-  expect(discord(480_000, 1e9, false).fits).toBe(true);
-  expect(discord(480_001, 1e9, false).fits).toBe(false);
+  expect(discord(15_000, 40e6, false, 10).effect).toContain("sharp");
+  expect(discord(30_000, 75e6, false, 10).effect).toContain("softer");
+  expect(discord(30_000, 75e6, false, 25).effect).toContain("sharp");
+  expect(discord(4_000, 9e6, false, 10).effect).toContain("as it is");
+  expect(discord(4_000, 9e6, true, 10).effect).toContain("sharp");
+  expect(discord(250_000, 1e9, false, 10).fits).toBe(true);
+  expect(discord(252_000, 1e9, false, 10)).toEqual({
+    fits: false,
+    effect: "Too long for that. Cut it to 4 minutes.",
+  });
+  expect(discord(600_000, 1e9, false, 25).fits).toBe(true);
 });
 
 test("says how moving recordings went", () => {

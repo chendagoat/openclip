@@ -26,5 +26,8 @@ tiny_http = "0.12"
 # The system's own TLS and certificates, so nothing has to be compiled in.
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "json"] }
 
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
 [dev-dependencies]
 tempfile.workspace = true

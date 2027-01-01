@@ -16,6 +16,7 @@ To update, run the newer installer. It replaces the app and nothing else, becaus
 | | Where | Update | Uninstall |
 |---|---|---|---|
 | The app | `%LOCALAPPDATA%\openclip` | replaced | removed |
+| The file that has Counter-Strike 2 report kills | `gamestate_integration_openclip.cfg` in the game's `cfg` folder | kept | removed |
 | Settings, clip titles, thumbnails | `%APPDATA%\io.github.chendagoat.openclip` | kept | kept, unless you tick the box |
 | Clips, sessions and Discord copies | `Videos\openclip`, or the folder you chose | kept | kept |
 
@@ -26,7 +27,11 @@ What the installer does, all of it:
 - Adds a Start menu shortcut, an entry under Installed apps, and a desktop shortcut if you leave that ticked.
 - Downloads WebView2 from Microsoft, only if Windows doesn't have it already. It says so when it does.
 
-It doesn't start openclip with Windows, and openclip records nothing until you turn the recorder on.
+It doesn't start openclip with Windows. openclip records nothing until you turn the recorder on, except while you play
+Counter-Strike 2. You can turn that off under **Games**.
+
+To uninstall, open **Settings**, **Apps**, **Installed apps** in Windows, find openclip and choose **Uninstall**. It closes
+openclip first, and your clips stay where they are.
 
 ## Linux
 
@@ -37,6 +42,10 @@ It doesn't start openclip with Windows, and openclip records nothing until you t
 
 To update, install the newer package or replace the AppImage. Clips are in `openclip` in your videos folder,
 settings in `~/.local/share/io.github.chendagoat.openclip`, and neither is touched.
+
+Before you remove openclip, turn highlights off under **Games**. That takes its file,
+`gamestate_integration_openclip.cfg`, out of Counter-Strike 2's `cfg` folder, which removing the package can't do. Left behind, it
+does nothing.
 
 ## macOS
 

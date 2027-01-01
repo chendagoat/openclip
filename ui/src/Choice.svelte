@@ -1,4 +1,4 @@
-<script lang="ts" generics="T extends string | number | null">
+<script lang="ts" generics="T extends string | number | boolean | null">
   interface Props {
     label: string;
     value: T;

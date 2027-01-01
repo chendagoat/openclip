@@ -1,11 +1,15 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick } from "svelte";
-  import { api, type Recording, type Snapshot } from "./api";
+  import { api, type Copied, type Cut, type Recording, type Snapshot } from "./api";
   import { byDay, displayTitle, duration, size } from "./format";
-  import { discord, spoken } from "./effects";
+  import { find, gamesIn } from "./find";
+  import { discord, spoken, warnings } from "./effects";
+  import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
   import Confirm from "./Confirm.svelte";
+  import GameNotice from "./GameNotice.svelte";
+  import GamesPage from "./GamesPage.svelte";
   import Keys from "./Keys.svelte";
   import Menu, { type Item } from "./Menu.svelte";
   import Player from "./Player.svelte";
@@ -26,7 +30,7 @@
   ];
 
   let snap = $state<Snapshot>();
-  let view = $state<Shelf | "settings">("all");
+  let view = $state<Shelf | "games" | "settings">("all");
   let openId = $state<number>();
   let cuts = $state(0);
   let touring = $state(false);
@@ -40,8 +44,16 @@
   }>();
   /** The right-click menu of a recording. */
   let menu = $state.raw<{ id: number; x: number; y: number }>();
+  /** What the player put off until the window is next opened. */
+  let later = $state({ notice: false, highlights: false });
   let deleting = $state(false);
   let renamingId = $state<number>();
+  let sought = $state("");
+  let only = $state<string>();
+  let searchField = $state<HTMLInputElement>();
+  /** How many recordings are laid out. More follow as they come into reach. */
+  const PAGE = 60;
+  let room = $state(PAGE);
   let toastTimer: ReturnType<typeof setTimeout>;
 
   const on = (shelf: Shelf, r: Recording) =>
@@ -49,11 +61,13 @@
   const recordings = $derived(snap?.recordings ?? []);
   const mediaUrl = $derived(snap?.media_url ?? "");
   const shelf = $derived(shelves.find((s) => s.id === view));
-  const shown = $derived(
-    shelf ? recordings.filter((r) => on(shelf.id, r)) : [],
-  );
-  const days = $derived(byDay(shown));
-  const order = $derived(new Map(shown.map((r, i) => [r.id, i])));
+  const shelved = $derived(shelf ? recordings.filter((r) => on(shelf.id, r)) : []);
+  const played = $derived(gamesIn(shelved));
+  /** The chosen game, unless there is nothing of it on this shelf. */
+  const game = $derived(played.length > 1 && played.some((g) => g.name === only) ? only : undefined);
+  const shown = $derived(find(game ? shelved.filter((r) => r.game === game) : shelved, sought));
+  const days = $derived(byDay(shown.slice(0, room)));
+  const order = $derived(new Map(shown.slice(0, 13).map((r, i) => [r.id, i])));
   const open = $derived(recordings.find((r) => r.id === openId));
   const pointedAt = $derived(recordings.find((r) => r.id === menu?.id));
   const full = $derived(
@@ -62,9 +76,57 @@
       : 0,
   );
 
+  // One thing at a time: the tour, the notice, and then the question.
+  const calm = $derived(!!snap?.settings.toured && !touring && !open);
+  const notice = $derived(!!snap?.settings.cs2_highlights && !snap.settings.cs2_told);
+  const playing = $derived(snap?.cs2.state === "connected");
+  $effect(() => {
+    if (playing) later.highlights = false; // there is something new to ask about afterwards
+  });
+  const highlights = $derived(recordings.filter((r) => r.highlight));
+  /** The player is shown once what highlights are, after the first game with some. */
+  const firstTime = $derived(
+    !!snap?.settings.cs2_highlights &&
+      !snap.settings.cs2_shown &&
+      highlights.length + snap.undecided.count > 0,
+  );
+
+  /** Gone for now. Only "later" keeps it away: more kills may still be on their way to be saved. */
+  async function closeAfterGame(wait: boolean) {
+    later.highlights = true;
+    if (firstTime) await attempt(api.closeFirstHighlights);
+    await refresh();
+    later.highlights = wait;
+  }
+
   function show(next: typeof view) {
     view = next;
+    toTop();
+  }
+  function toTop() {
+    room = PAGE;
     main?.scrollTo(0, 0);
+  }
+
+  /** Lays out more once the end of the list is nearly in view. */
+  function more(end: Element) {
+    const watcher = new IntersectionObserver(
+      ([e]) => {
+        if (e.isIntersecting) room += PAGE;
+      },
+      { root: main, rootMargin: "1200px" },
+    );
+    watcher.observe(end);
+    return () => watcher.disconnect();
+  }
+
+  async function onkeydown(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f") return;
+    e.preventDefault(); // the browser's own search knows nothing of what isn't laid out
+    if (document.querySelector("dialog[open]") || !recordings.length) return;
+    if (!shelf) show("all");
+    await tick();
+    searchField?.select();
   }
 
   let asked = 0;
@@ -99,20 +161,32 @@
     attempt(() => api.changeSettings({ toured: true }));
   }
 
-  async function copyForDiscord(id: number, start: number, end: number) {
+  function copied(what: Copied, where: string) {
+    say({
+      text: what.on_clipboard ? `Copied. Paste it ${where}.` : "The file is ready",
+      note: size(what.size_bytes),
+      action: { name: "Show file", run: () => attempt(api.showCopy) },
+    });
+  }
+
+  async function copyForDiscord(id: number, cut: Cut) {
     copy = { id, done: 0 };
     try {
-      const made = await api.copyForDiscord(id, start, end);
-      say({
-        text: made.on_clipboard ? "Copied. Paste it in Discord." : "Ready for Discord",
-        note: size(made.size_bytes),
-        action: { name: "Show file", run: () => attempt(api.showDiscordCopy) },
-      });
+      copied(await api.copyForDiscord(id, cut), "in Discord");
     } catch (e) {
       if (e !== "cancelled") say({ text: "That didn't work", note: String(e), bad: true });
     }
     copy = undefined;
   }
+
+  const copyFile = (id: number, cut: Cut) =>
+    attempt(async () => copied(await api.copyFile(id, cut), "anywhere"));
+
+  const whole = (r: Recording): Cut => ({
+    startMs: 0,
+    endMs: r.duration_ms,
+    levels: { game: 1, microphone: 1 },
+  });
 
   function choices(r: Recording): Item[] {
     return [
@@ -123,11 +197,14 @@
       },
       { name: "Rename", run: () => (renamingId = r.id) },
       {
-        name: "Copy for Discord",
+        name: "Compress for Discord",
         disabled:
-          !snap?.has_ffmpeg || !!copy || !discord(r.duration_ms, r.size_bytes, false).fits,
-        run: () => copyForDiscord(r.id, 0, r.duration_ms),
+          !snap?.has_ffmpeg ||
+          !!copy ||
+          !discord(r.duration_ms, r.size_bytes, false, snap.settings.discord_mb).fits,
+        run: () => copyForDiscord(r.id, whole(r)),
       },
+      { name: "Copy file", run: () => copyFile(r.id, whole(r)) },
       { name: "Show in folder", run: () => attempt(() => api.showRecording(r.id)) },
       { name: "Delete", apart: true, stay: true, run: () => (deleting = true) },
     ];
@@ -155,12 +232,17 @@
     firstLaunch();
     const stops = [
       listen("changed", refresh),
-      listen<Recording>("saved", ({ payload: r }) => {
+      listen<Recording>("saved", async ({ payload: r }) => {
         if (r.kind === "clip") cuts += 1;
+        await refresh(); // whether there was anything to see
+        const blind = r.kind === "clip" && snap?.status.condition.blind;
         say({
           text: r.kind === "clip" ? "Clip saved" : "Session saved",
-          note: `${duration(r.duration_ms)}, ${size(r.size_bytes)}`,
-          action: openId === undefined ? { name: "Watch", run: () => watch(r.id) } : undefined,
+          note: blind
+            ? "It may be black, because openclip saw no fullscreen game."
+            : `${duration(r.duration_ms)}, ${size(r.size_bytes)}`,
+          bad: blind,
+          action: !open ? { name: "Watch", run: () => watch(r.id) } : undefined,
         });
       }),
       listen<number>("shrinking", ({ payload: done }) => {
@@ -186,6 +268,7 @@
 
 <!-- The browser's own menu has nothing for anyone here, except where there is text to paste. -->
 <svelte:window
+  {onkeydown}
   oncontextmenu={(e) => {
     if (!(e.target instanceof HTMLInputElement && e.target.type === "text")) e.preventDefault();
   }}
@@ -203,8 +286,13 @@
             <span class="mono">{recordings.filter((r) => on(id, r)).length}</span>
           </button>
         {/each}
+        <span class="apart"></span>
+        {#if snap.games}
+          <button aria-current={view === "games" ? "page" : undefined} onclick={() => show("games")}>
+            Games
+          </button>
+        {/if}
         <button
-          class="apart"
           data-tour="settings"
           aria-current={view === "settings" ? "page" : undefined}
           onclick={() => show("settings")}>Settings</button
@@ -231,8 +319,23 @@
         <div class="notice settle">
           <strong>openclip can't record.</strong>
           {snap.problems.engine}
+          {#if snap.status.retrying}openclip goes on trying to turn the recorder back on.{/if}
         </div>
       {/if}
+      {#each warnings(snap) as { strong, text, screen } (strong)}
+        <div class="notice settle" role="status">
+          <strong>{strong}</strong>
+          {text}
+          {#if screen}
+            <button
+              class="button"
+              onclick={() => attempt(() => api.changeSettings({ capture: "screen" }))}
+            >
+              Record the whole screen
+            </button>
+          {/if}
+        </div>
+      {/each}
       {#if snap.problems.hotkeys.length}
         <div class="notice settle">
           {#each snap.problems.hotkeys as keys, i}{i ? " and " : ""}<Keys {keys} />{/each}
@@ -255,7 +358,9 @@
       {/if}
 
       {#key view}
-        {#if !shelf}
+        {#if view === "games"}
+          <GamesPage {snap} {attempt} />
+        {:else if !shelf}
           <SettingsPage
             {snap}
             {attempt}
@@ -273,7 +378,38 @@
                 {duration(shown.reduce((sum, r) => sum + r.duration_ms, 0))} of footage
               </p>
             {/if}
+            {#if shelved.length}
+              <input
+                bind:this={searchField}
+                class="search"
+                type="text"
+                aria-label="Search recordings"
+                placeholder="Search"
+                spellcheck="false"
+                bind:value={sought}
+                oninput={toTop}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") sought = "";
+                }}
+              />
+            {/if}
           </header>
+          {#if played.length > 1}
+            <div class="games settle" role="group" aria-label="Games">
+              {#each [undefined, ...played] as g (g?.name)}
+                <button
+                  aria-pressed={game === g?.name}
+                  onclick={() => {
+                    only = g?.name;
+                    toTop();
+                  }}
+                >
+                  {g?.name ?? "All games"}
+                  {#if g}<span class="mono">{g.count}</span>{/if}
+                </button>
+              {/each}
+            </div>
+          {/if}
           {#each days as day (day.key)}
             <section class="day">
               <div class="when">
@@ -284,8 +420,8 @@
                 {#each day.items as recording (recording.id)}
                   <Card
                     {recording}
-                    {mediaUrl}
-                    order={order.get(recording.id) ?? 0}
+                    thumbnailsUrl={snap.thumbnails_url}
+                    order={order.get(recording.id) ?? (room > PAGE ? 0 : 12)}
                     onopen={() => watch(recording.id)}
                     onfavorite={() =>
                       attempt(() => api.setFavorite(recording.id, !recording.favorite))}
@@ -302,7 +438,11 @@
             </section>
           {:else}
             <div class="empty settle" style:--i={1}>
-              {#if recordings.length}
+              {#if shelved.length}
+                <p>
+                  Nothing here matches “{sought.trim()}”. You can search for a title, a game or a day.
+                </p>
+              {:else if recordings.length}
                 <p>{shelf.empty}</p>
               {:else}
                 <p>
@@ -319,6 +459,9 @@
               {/if}
             </div>
           {/each}
+          {#if room < shown.length}
+            {#key room}<div {@attach more}></div>{/key}
+          {/if}
         {/if}
       {/key}
     </main>
@@ -330,18 +473,27 @@
         recording={open}
         {mediaUrl}
         canTrim={snap.has_ffmpeg}
-        copying={copy?.id === open.id ? copy.done : undefined}
-        copyBusy={!!copy && copy.id !== open.id}
-        oncopy={(start, end) => copyForDiscord(open.id, start, end)}
+        limit={snap.settings.discord_mb}
+        onlimit={(discord_mb) => attempt(() => api.changeSettings({ discord_mb }))}
+        compressing={copy?.id === open.id ? copy.done : undefined}
+        busy={!!copy && copy.id !== open.id}
+        oncompress={(cut) => copyForDiscord(open.id, cut)}
+        oncopy={(cut) => copyFile(open.id, cut)}
         {attempt}
-        onsaved={async (clip) => {
+        onsaved={async (clip, from) => {
           await refresh();
-          watch(clip.id);
+          const here = openId === from; // or the player has gone on to something else
+          if (here) watch(clip.id);
           await tick(); // the new clip opens first, so the message lands on top of it
-          say({ text: "Saved as a new clip", note: duration(clip.duration_ms) });
+          say({
+            text: "Saved as a new clip",
+            note: duration(clip.duration_ms),
+            action: here ? undefined : { name: "Watch", run: () => watch(clip.id) },
+          });
         }}
         ondeleted={deleted}
         onclose={() => (openId = undefined)}
+        {message}
       />
     {/key}
   {/if}
@@ -375,14 +527,37 @@
   {/key}
 {/if}
 
+{#if snap && calm}
+  {#if notice && !later.notice}
+    <GameNotice {attempt} onlater={() => (later.notice = true)} />
+  {:else if (snap.undecided.count || firstTime) && !playing && !later.highlights}
+    <AfterGame
+      first={firstTime}
+      {highlights}
+      undecided={snap.undecided}
+      thumbnailsUrl={snap.thumbnails_url}
+      {attempt}
+      onwatch={(id) => {
+        closeAfterGame(false);
+        watch(id);
+      }}
+      onanswered={() => closeAfterGame(false)}
+      onlater={() => closeAfterGame(true)}
+    />
+  {/if}
+{/if}
+
 {#if touring && snap}
   <Tour {snap} {cuts} {view} onshow={show} onclose={() => (touring = false)} />
 {/if}
 
+{#if !open}{@render message()}{/if}
+
+<!-- Inside the player while that is open, because nothing behind it can be clicked or read out. -->
+{#snippet message()}
 {#if toast}
   {#key toast}
-    <!-- A popover, so it shows above the open player. -->
-    <div class="toast" role="alert" popover="manual" {@attach (el) => el.showPopover()}>
+    <div class={["toast", { over: open }]} role="alert" popover="manual" {@attach (el) => el.showPopover()}>
       <div>
         <strong>{toast.text}</strong>
         {#if toast.note}
@@ -395,6 +570,7 @@
     </div>
   {/key}
 {/if}
+{/snippet}
 
 <style>
   .app {
@@ -493,6 +669,66 @@
     gap: 16px;
     margin-bottom: 32px;
   }
+  .search {
+    align-self: center;
+    width: 200px;
+    min-width: 96px;
+    height: 36px;
+    margin-left: auto;
+    padding: 0 12px;
+    background: var(--pressed);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    user-select: text;
+  }
+  .search::placeholder {
+    color: var(--muted);
+  }
+  .search:focus {
+    border-color: var(--hairline-warm);
+    box-shadow: 0 0 0 4px rgba(229, 169, 60, 0.07);
+    outline-color: transparent;
+  }
+  .games {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: -12px 0 32px;
+  }
+  .games button {
+    max-width: 240px;
+    padding: 3px 12px;
+    overflow: hidden;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 550;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 200ms var(--settle),
+      color 200ms var(--settle),
+      transform 200ms var(--settle);
+  }
+  .games button:hover {
+    color: var(--text);
+  }
+  .games button:active {
+    transform: scale(0.98);
+  }
+  .games button[aria-pressed="true"] {
+    background: var(--amber-tint);
+    border-color: var(--hairline-warm);
+    color: var(--amber);
+  }
+  .games .mono {
+    margin-left: 4px;
+    font-size: 11px;
+    opacity: 0.7;
+  }
   h1 {
     font-size: 30px;
     line-height: 1.2;
@@ -534,6 +770,10 @@
     border-radius: 12px;
     user-select: text;
   }
+  .notice .button {
+    display: flex;
+    margin-top: 12px;
+  }
   .notice strong {
     color: var(--amber);
     font-weight: 600;
@@ -555,6 +795,11 @@
     box-shadow: var(--shade);
     color: var(--text);
     animation: settle-in 480ms var(--settle);
+  }
+  /* Clear of the player's buttons. */
+  .toast.over {
+    inset: 88px auto auto 50%;
+    translate: -50%;
   }
   .toast > div {
     padding-right: 8px;

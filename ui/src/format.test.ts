@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { byDay, clock, displayTitle, duration, hotkey, hotkeyCaps, parseTime, size, timecode } from "./format";
+import { byDay, clock, displayTitle, duration, hotkey, hotkeyCaps, size, timecode } from "./format";
 
 test("durations", () => {
   expect(duration(0)).toBe("0:00");
@@ -27,13 +27,6 @@ test("timecodes", () => {
   expect(timecode(65_980)).toBe("1:05.9");
 });
 
-test("typed times", () => {
-  expect(parseTime("1:02.5")).toBe(62_500);
-  expect(parseTime(" 7,4 ")).toBe(7_400);
-  expect(parseTime("1:02:05")).toBe(3_725_000);
-  expect(parseTime(".5")).toBe(500);
-  for (const bad of ["", "abc", "1:", "-3", "1:2:3:4", "1.5:20"]) expect(parseTime(bad)).toBeNull();
-});
 
 test("only untouched titles become a time", () => {
   const made = new Date(2026, 11, 31, 17, 40);

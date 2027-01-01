@@ -8,6 +8,15 @@ export interface Recording {
   duration_ms: number;
   size_bytes: number;
   favorite: boolean;
+  /** What was played, if openclip could tell. */
+  game: string | null;
+  /** openclip saved it by itself. */
+  highlight?: boolean;
+}
+
+export interface Amount {
+  count: number;
+  bytes: number;
 }
 
 export interface Microphone {
@@ -23,17 +32,40 @@ export interface Settings {
   output_height: number | null;
   capture: "game" | "screen";
   game_audio: boolean;
+  /** Without music, voice chat and other programs. Needs "game" capture. */
+  only_game_audio: boolean;
   microphone: boolean;
   /** Whichever one the system uses if there's none here. */
   microphone_device: Microphone | null;
   clip_hotkey: string;
   session_hotkey: string;
   storage_limit_gb: number;
+  /** What copies for Discord have to fit in. */
+  discord_mb: number;
   start_buffer_on_launch: boolean;
   check_updates: boolean;
   started: boolean;
   toured: boolean;
   wayland_token: string | null;
+  /** Changed with `switchCs2`. Null if the player never decided and doesn't seem to play it. */
+  readonly cs2_highlights: boolean | null;
+  /** The player has read the notice, or used the switch. */
+  readonly cs2_told: boolean;
+  /** The player has been shown their first highlights. */
+  readonly cs2_shown: boolean;
+  highlight_limit_gb: number;
+}
+
+/** What keeps recordings from turning out well while the recorder runs. */
+export interface Condition {
+  /** Nothing to record right now. Normal without a game. */
+  blind: boolean;
+  /** The same, though there should be something. */
+  misses_game: boolean;
+  slow: boolean;
+  no_microphone: boolean;
+  /** What is left on the drive, if that is little. */
+  little_space: number | null;
 }
 
 export interface Snapshot {
@@ -45,13 +77,25 @@ export interface Snapshot {
     session_since_ms: number | null;
     encoder: string | null;
     restart_needed: boolean;
+    /** It ended by itself, and openclip goes on trying to turn it back on. */
+    retrying: boolean;
+    condition: Condition;
   };
   problems: { engine: string | null; hotkeys: string[]; same_hotkeys: boolean };
   settings: Settings;
+  /** Without the undecided ones. */
   recordings: Recording[];
   recordings_dir: string;
+  /** Without highlights, which have their own limit. */
   total_bytes: number;
+  highlight_bytes: number;
+  /** Highlights from Deathmatch that wait for an answer. */
+  undecided: Amount;
+  /** Whether a game that openclip knows runs on this system. */
+  games: boolean;
+  cs2: { state: "off" | "waiting" | "connected" | "closed"; problem: string | null };
   media_url: string;
+  thumbnails_url: string;
   has_ffmpeg: boolean;
   wayland: boolean;
   windows: boolean;
@@ -70,7 +114,20 @@ export interface Moved {
   cancelled: boolean;
 }
 
-export interface DiscordCopy {
+/** How loud each sound is, from 0 to 1. `game` is for everything if there is only one sound track. */
+export interface Levels {
+  game: number;
+  microphone: number;
+}
+
+/** The part of a recording to save or to copy. */
+export interface Cut {
+  startMs: number;
+  endMs: number;
+  levels: Levels;
+}
+
+export interface Copied {
   size_bytes: number;
   on_clipboard: boolean;
 }
@@ -82,15 +139,23 @@ export const api = {
   toggleRecorder: () => invoke("toggle_recorder"),
   /** Changes only what is given, so it can't undo a change the window hasn't heard of yet. */
   changeSettings: (changes: Partial<Settings>) => invoke("change_settings", { changes }),
+  switchCs2: (on: boolean) => invoke("switch_cs2_highlights", { on }),
+  closeGameNotice: () => invoke("close_game_notice"),
+  closeFirstHighlights: () => invoke("close_first_highlights"),
+  keepUndecided: () => invoke("keep_undecided"),
+  deleteUndecided: () => invoke("delete_undecided"),
+  /** What a storage limit would delete right away. */
+  wouldDelete: (limitGb: number, highlights: boolean) =>
+    invoke<Amount>("would_delete", { limitGb, highlights }),
   rename: (id: number, title: string) => invoke("rename", { id, title }),
   setFavorite: (id: number, favorite: boolean) => invoke("set_favorite", { id, favorite }),
   remove: (id: number) => invoke("delete", { id }),
-  trim: (id: number, startMs: number, endMs: number) =>
-    invoke<Recording>("trim", { id, startMs, endMs }),
-  copyForDiscord: (id: number, startMs: number, endMs: number) =>
-    invoke<DiscordCopy>("copy_for_discord", { id, startMs, endMs }),
+  trim: (id: number, cut: Cut) => invoke<Recording>("trim", { id, ...cut }),
+  isSplit: (id: number) => invoke<boolean>("is_split", { id }),
+  copyFile: (id: number, cut: Cut) => invoke<Copied>("copy_file", { id, ...cut }),
+  copyForDiscord: (id: number, cut: Cut) => invoke<Copied>("copy_for_discord", { id, ...cut }),
   cancelDiscordCopy: () => invoke("cancel_discord_copy"),
-  showDiscordCopy: () => invoke("show_discord_copy"),
+  showCopy: () => invoke("show_copy"),
   showRecording: (id: number) => invoke("show_recording", { id }),
   microphones: () => invoke<Microphone[]>("microphones"),
   moveRecordings: (folder: string) => invoke<Moved>("move_recordings", { folder }),

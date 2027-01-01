@@ -1,4 +1,10 @@
-use crate::{commands, hotkeys, media_server::MediaServer, tray, update};
+use crate::{
+    alert, commands,
+    game_reports::{self, Event, GameReports, State},
+    hotkeys,
+    media_server::MediaServer,
+    tray, update,
+};
 use openclip_core::{controller::Controller, library::Recording, shrink::Cancel};
 use openclip_engine::{ObsRecorder, RecorderConfig};
 use serde::Serialize;
@@ -10,16 +16,21 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, UserAttentionType, WebviewUrl, WebviewWindowBuilder,
+    WindowEvent,
+};
 
 pub struct AppState {
     pub controller: Arc<Controller>,
     pub media: MediaServer,
+    pub games: Arc<GameReports>,
     /// Problems that last until fixed, such as a hotkey another program owns.
     pub problems: Mutex<Problems>,
     /// Stops the copy for Discord that is being made, if one is.
     pub shrinking: Mutex<Option<Arc<Cancel>>>,
-    pub discord_copy: Mutex<Option<PathBuf>>,
+    /// The file that was last put on the clipboard.
+    pub copied: Mutex<Option<PathBuf>>,
     pub update: Mutex<Option<update::Update>>,
     pub moving: Mutex<Option<Moving>>,
     /// The window was closed during a copy for Discord, so it goes once that is done.
@@ -44,7 +55,9 @@ impl AppState {
     }
 
     fn has_jobs(&self) -> bool {
-        self.shrinking.lock().unwrap().is_some() || self.moving.lock().unwrap().is_some()
+        self.shrinking.lock().unwrap().is_some()
+            || self.moving.lock().unwrap().is_some()
+            || self.controller.is_exporting()
     }
 }
 
@@ -79,13 +92,21 @@ pub fn run() {
             commands::toggle_session,
             commands::toggle_recorder,
             commands::change_settings,
+            commands::switch_cs2_highlights,
+            commands::close_game_notice,
+            commands::close_first_highlights,
+            commands::keep_undecided,
+            commands::delete_undecided,
+            commands::would_delete,
             commands::rename,
             commands::set_favorite,
             commands::delete,
             commands::trim,
             commands::copy_for_discord,
             commands::cancel_discord_copy,
-            commands::show_discord_copy,
+            commands::show_copy,
+            commands::copy_file,
+            commands::is_split,
             commands::show_recording,
             commands::microphones,
             commands::move_recordings,
@@ -99,12 +120,20 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let videos = app.path().video_dir().or_else(|_| app.path().home_dir())?;
             let controller = Arc::new(Controller::open(&data_dir, &videos.join("openclip"))?);
+            let handle = app.handle().clone();
+            let games = Arc::new(GameReports::new(
+                controller.clone(),
+                game_reports::steam_folders(),
+                game_reports::PORT,
+                move |event| game_changed(&handle, event),
+            ));
             app.manage(AppState {
                 media: MediaServer::start(controller.clone())?,
                 controller,
+                games: games.clone(),
                 problems: Mutex::default(),
                 shrinking: Mutex::default(),
-                discord_copy: Mutex::default(),
+                copied: Mutex::default(),
                 update: Mutex::default(),
                 moving: Mutex::default(),
                 close_later: AtomicBool::default(),
@@ -121,6 +150,8 @@ pub fn run() {
                 load_engine(&handle);
                 watch_recorder(&handle);
             });
+            // Looking through Steam's files must not hold up the window.
+            std::thread::spawn(move || games.set_up());
             update::watch(app.handle().clone());
             Ok(())
         })
@@ -163,6 +194,7 @@ pub fn run() {
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
+                state.games.close();
                 if let Err(e) = state.controller.stop() {
                     log::warn!("while closing: {e}");
                 }
@@ -189,18 +221,36 @@ fn load_engine(app: &AppHandle) {
     })();
     if let Err(e) = result {
         log::error!("the recorder did not start: {e}");
-        state.problems.lock().unwrap().engine = Some(e.to_string());
+        // Just after the computer started, the graphics driver may not be ready yet.
+        if controller.status().ready {
+            controller.try_later(e.to_string());
+        } else {
+            state.problems.lock().unwrap().engine = Some(e.to_string());
+        }
     }
     changed(app);
 }
 
-/// Starts the recorder again if it ever ends by itself, and says so.
+/// Starts the recorder again if it ever ends by itself, and says so. Also looks for what would
+/// spoil the next clip, while there is still time to do something about it.
 fn watch_recorder(app: &AppHandle) {
     loop {
         std::thread::sleep(Duration::from_secs(5));
-        let Some(found) = app.state::<AppState>().controller.check_recorder() else { continue };
+        let state = app.state::<AppState>();
+        let Some(found) = state.controller.check_recorder() else {
+            let checked = state.controller.check_condition();
+            if checked.alarm {
+                alert::sound();
+            }
+            if checked.changed {
+                changed(app);
+            }
+            continue;
+        };
+        alert::sound();
         // If it stays off, the window keeps saying why.
         if found.running {
+            state.problems.lock().unwrap().engine = None;
             let _ = app.emit("restarted", found.session.is_some());
         }
         changed(app);
@@ -211,7 +261,12 @@ fn watch_recorder(app: &AppHandle) {
 pub fn perform(app: &AppHandle, action: Action) {
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Err(e) = perform_now(&app, action) {
+        let result = perform_now(&app, action);
+        let blind = app.state::<AppState>().controller.status().condition.blind;
+        if result.is_err() || (action == Action::SaveClip && blind) {
+            alert::sound(); // the player would only find out after the game
+        }
+        if let Err(e) = result {
             log::warn!("{action:?}: {e}");
             let _ = app.emit("failed", e.to_string());
         }
@@ -237,6 +292,64 @@ pub fn perform_now(app: &AppHandle, action: Action) -> openclip_core::Result<Opt
     result
 }
 
+/// Something happened because of a game. The window stays where it is until the game is closed.
+fn game_changed(app: &AppHandle, event: Event) {
+    let state = app.state::<AppState>();
+    match event {
+        Event::Failed(e) => {
+            log::error!("the recorder did not start for the game: {e}");
+            state.problems.lock().unwrap().engine = Some(e);
+            alert::sound(); // the game covers the window
+        }
+        Event::Ask => ask_when_free(app),
+        Event::Changed if state.controller.status().buffering => {
+            state.problems.lock().unwrap().engine = None;
+        }
+        Event::Changed => {}
+    }
+    changed(app);
+}
+
+/// Opens the window for a question, but never over another game or film, and without taking the
+/// keyboard from whatever is being typed.
+fn ask_when_free(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        while is_something_fullscreen() {
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        let state = app.state::<AppState>();
+        let playing = state.games.connection().state == State::Connected;
+        if playing || !state.controller.has_something_to_show() {
+            return; // it comes again after this match, or has been answered
+        }
+        open_window(&app, false);
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+        }
+    });
+}
+
+/// Whether Windows would hold back notifications now: a game, a film, a presentation or the lock
+/// screen. Borderless games count too.
+fn is_something_fullscreen() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn SHQueryUserNotificationState(state: *mut i32) -> i32;
+        }
+        const NOT_PRESENT: i32 = 1;
+        const PRESENTATION_MODE: i32 = 4;
+        let mut state = 0;
+        // SAFETY: a documented call that writes one number.
+        let ok = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
+        ok && (NOT_PRESENT..=PRESENTATION_MODE).contains(&state)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Asks the window and the tray to catch up with the controller.
 pub fn changed(app: &AppHandle) {
     let _ = app.emit("changed", ());
@@ -253,6 +366,10 @@ pub fn finish_closing(app: &AppHandle) {
 }
 
 pub fn show_window(app: &AppHandle) {
+    open_window(app, true);
+}
+
+fn open_window(app: &AppHandle, focus: bool) {
     app.state::<AppState>().close_later.store(false, SeqCst);
     let window = match app.get_webview_window("main") {
         Some(window) => Ok(window),
@@ -260,14 +377,17 @@ pub fn show_window(app: &AppHandle) {
             .title("openclip")
             .inner_size(1100.0, 720.0)
             .min_inner_size(720.0, 480.0)
+            .focused(focus)
             .background_color(tauri::window::Color(0x18, 0x17, 0x15, 0xff))
             .build(),
     };
     match window {
         Ok(window) => {
             let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
+            if focus {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
         }
         Err(e) => log::error!("could not open the window: {e}"),
     }
