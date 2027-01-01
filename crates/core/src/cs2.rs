@@ -14,6 +14,8 @@ use std::{
 const STEAM_ID: u32 = 730;
 /// The file openclip adds to the game's `cfg` folder. The game only reads ones that start like this.
 pub const CONFIG_NAME: &str = "gamestate_integration_openclip.cfg";
+/// What the library calls the game.
+pub const NAME: &str = "Counter-Strike 2";
 /// The mode that openclip asks about before it keeps the highlights.
 pub const DEATHMATCH: &str = "deathmatch";
 

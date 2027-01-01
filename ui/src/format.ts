@@ -38,14 +38,6 @@ export function timecode(ms: number): string {
   return `${duration(ms)}.${Math.floor((ms % 1000) / 100)}`;
 }
 
-/** Reads "1:02.5", "62.5" or "1:02:05" as milliseconds, or null if it isn't a time. */
-export function parseTime(text: string): number | null {
-  const parts = text.trim().replace(",", ".").split(":");
-  if (parts.length > 3 || !parts.every((p, i) => /^\d+$/.test(p) || (i === parts.length - 1 && /^\d*\.?\d+$/.test(p))))
-    return null;
-  return Math.round(parts.reduce((sum, p) => sum * 60 + Number(p), 0) * 1000);
-}
-
 export function clock(date: Date): string {
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }

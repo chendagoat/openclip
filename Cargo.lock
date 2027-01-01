@@ -1220,6 +1220,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2871,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "openclip"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "env_logger",
@@ -2890,13 +2900,15 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "ureq",
+ "winreg",
 ]
 
 [[package]]
 name = "openclip-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
+ "fs4",
  "log",
  "serde",
  "serde_json",
@@ -2906,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "openclip-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "display-info",
@@ -2918,6 +2930,7 @@ dependencies = [
  "openclip-core",
  "tempfile",
  "thiserror 2.0.28",
+ "windows",
 ]
 
 [[package]]

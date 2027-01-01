@@ -29,7 +29,7 @@ installed and has been played.
 
 #### Scenario: A system CS2 doesn't run on
 - **WHEN** openclip runs on macOS
-- **THEN** it doesn't look for CS2, and the Games tab isn't shown
+- **THEN** it doesn't look for CS2, and the Games page isn't shown
 
 ### Requirement: The player is told once
 When CS2 highlights turn on by themselves, openclip SHALL say once in its window that kills are saved, that the
@@ -61,11 +61,11 @@ configuration file of its own, leaving every other file in the folder unchanged.
 
 #### Scenario: It fails while turning on by itself
 - **WHEN** CS2 highlights would turn on by themselves, but the file can't be added
-- **THEN** they stay off, the Games tab says why, and openclip tries again the next time it starts
+- **THEN** they stay off, the Games page says why, and openclip tries again the next time it starts
 
 #### Scenario: ffmpeg is missing
 - **WHEN** openclip can't find ffmpeg, which cuts the highlights
-- **THEN** the switch can't be turned on, and the Games tab says why
+- **THEN** the switch can't be turned on, and the Games page says why
 
 #### Scenario: The file is missing or out of date at a later start
 - **WHEN** openclip starts with CS2 highlights on, and its file is gone or differs from what it would write
@@ -73,23 +73,23 @@ configuration file of its own, leaving every other file in the folder unchanged.
 
 ### Requirement: The player knows when the game has to be restarted
 After adding or changing its file, openclip SHALL tell the player that CS2 has to be restarted if it is open,
-and SHALL show in the Games tab whether CS2 has reported since openclip started.
+and SHALL show in the Games page whether CS2 has reported since openclip started.
 
 #### Scenario: No report yet
 - **WHEN** the switch is on and CS2 hasn't reported since openclip started
-- **THEN** the Games tab says that CS2 hasn't reported yet, and to restart the game if it is open
+- **THEN** the Games page says that CS2 hasn't reported yet, and to restart the game if it is open
 
 #### Scenario: Connected
 - **WHEN** a valid report has arrived and CS2 hasn't closed since
-- **THEN** the Games tab says that CS2 is connected
+- **THEN** the Games page says that CS2 is connected
 
 #### Scenario: CS2 was closed
 - **WHEN** CS2 reported earlier and has closed
-- **THEN** the Games tab says that openclip is ready for the next time
+- **THEN** the Games page says that openclip is ready for the next time
 
 #### Scenario: CS2 was removed
 - **WHEN** openclip starts with CS2 highlights on and doesn't find CS2
-- **THEN** the switch stays on, and the Games tab says that CS2 wasn't found
+- **THEN** the switch stays on, and the Games page says that CS2 wasn't found
 
 ### Requirement: Turning it off removes the file
 When the player turns off CS2 highlights, openclip SHALL stop accepting reports and remove the file it added.
@@ -123,11 +123,11 @@ into the file it added.
 - **THEN** openclip rejects it and goes on accepting later reports
 
 ### Requirement: openclip works without the connection
-If openclip can't listen for reports, it SHALL keep working otherwise and say so in the Games tab.
+If openclip can't listen for reports, it SHALL keep working otherwise and say so in the Games page.
 
 #### Scenario: The address is taken
 - **WHEN** another program already uses the address that openclip listens on
-- **THEN** the Games tab says that CS2 highlights can't run, and F8 and F9 work as usual
+- **THEN** the Games page says that CS2 highlights can't run, and F8 and F9 work as usual
 
 ### Requirement: Only the player's own kills count
 openclip SHALL detect a kill when the player's own match kill count rises during a live match, and SHALL detect

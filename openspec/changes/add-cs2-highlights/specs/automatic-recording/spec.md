@@ -74,4 +74,4 @@ openclip SHALL NOT turn the recorder on for a game if the system would ask the p
 
 #### Scenario: Wayland without a remembered screen
 - **WHEN** CS2 opens on Wayland and no screen was picked before
-- **THEN** the recorder stays off, and the Games tab says to turn it on once by hand
+- **THEN** the recorder stays off, and the Games page says to turn it on once by hand

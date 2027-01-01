@@ -1,7 +1,7 @@
 //! Makes a copy of a recording that fits under a file size limit, for sharing.
 
 use crate::{
-    media::{last_line, seconds, Ffmpeg},
+    media::{last_line, seconds, Ffmpeg, Sound},
     Error, Result,
 };
 use std::{
@@ -11,9 +11,6 @@ use std::{
     process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
 };
-
-/// A little under Discord's 20 MB for everyone, so it fits whichever way the megabytes are counted.
-pub const DISCORD_BYTES: u64 = 19_000_000;
 
 /// Below this many kilobits per second, video turns to mush.
 const LEAST_VIDEO_KBPS: u64 = 200;
@@ -91,11 +88,11 @@ impl Cancel {
 impl Ffmpeg {
     /// Writes `range` of `input`, in milliseconds, to `output` in at most `bytes`. `progress` gets
     /// how much is done, from 0 to 1.
-    pub fn shrink(
+    pub(crate) fn shrink(
         &self,
         input: &Path,
         output: &Path,
-        range: (u64, u64),
+        (range, sound): ((u64, u64), &Sound),
         bytes: u64,
         cancel: &Cancel,
         progress: impl Fn(f64),
@@ -107,10 +104,11 @@ impl Ffmpeg {
         for _ in 0..3 {
             let plan = plan(length, aim, picture).ok_or(Error::TooLong)?;
             let tmp = output.with_extension("part.mp4");
-            let done = self.encode(input, &tmp, (range.0, length), plan, cancel, &progress);
+            let done =
+                self.encode(input, &tmp, (range.0, length), (plan, sound), cancel, &progress);
             let size = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
             if done.is_ok() && size > 0 && size <= bytes {
-                fs::rename(&tmp, output)?;
+                fs::rename(&tmp, output).inspect_err(|_| drop(fs::remove_file(&tmp)))?;
                 return Ok(());
             }
             let _ = fs::remove_file(&tmp);
@@ -130,7 +128,7 @@ impl Ffmpeg {
         input: &Path,
         output: &Path,
         (start, length): (u64, u64),
-        plan: Plan,
+        (plan, sound): (Plan, &Sound),
         cancel: &Cancel,
         progress: &impl Fn(f64),
     ) -> Result<()> {
@@ -160,8 +158,15 @@ impl Ffmpeg {
             if pass == 1 {
                 cmd.args(["-an", "-f", "null", "-"]);
             } else {
-                cmd.args(["-map", "0:a:0?", "-c:a", "aac", "-ac", "2"])
-                    .args(["-b:a", &format!("{}k", plan.audio_kbps), "-movflags", "+faststart"])
+                match sound {
+                    Sound::Same => cmd.args(["-map", "0:a:0?"]),
+                    Sound::Silent => cmd.arg("-an"),
+                    Sound::Mixed(filter) => {
+                        cmd.args(["-filter_complex", filter, "-map", "[sound]"])
+                    }
+                };
+                cmd.args(["-c:a", "aac", "-ac", "2", "-b:a", &format!("{}k", plan.audio_kbps)])
+                    .args(["-movflags", "+faststart"])
                     .arg(output);
             }
             // The first pass skips the slow parts and takes about a third of the time.
@@ -238,11 +243,12 @@ fn parse_picture(text: &str) -> Option<Picture> {
 mod tests {
     use super::*;
 
+    const LIMIT: u64 = 19_000_000;
     const HD: Picture = Picture { width: 1920, height: 1080, fps: 60.0 };
 
     #[test]
     fn short_clips_keep_their_size_and_long_ones_shrink() {
-        let at = |secs: u64| plan(secs * 1000, DISCORD_BYTES, HD);
+        let at = |secs: u64| plan(secs * 1000, LIMIT, HD);
         assert_eq!(at(30).map(|p| (p.height, p.fps)), Some((None, None)));
         assert_eq!(at(60).map(|p| (p.height, p.fps)), Some((Some(720), None)));
         assert_eq!(at(180).map(|p| (p.height, p.fps)), Some((Some(540), Some(30))));
@@ -250,14 +256,14 @@ mod tests {
         assert_eq!(at(3600), None);
         // An ultrawide screen has more pixels for the same height.
         let wide = Picture { width: 3440, height: 1440, fps: 60.0 };
-        assert_eq!(plan(30_000, DISCORD_BYTES, wide).unwrap().height, Some(720));
+        assert_eq!(plan(30_000, LIMIT, wide).unwrap().height, Some(720));
     }
 
     #[test]
     fn every_plan_fits() {
         for secs in 1..=480 {
-            let Some(p) = plan(secs * 1000, DISCORD_BYTES, HD) else { continue };
-            assert!((p.video_kbps + p.audio_kbps) * 125 * secs < DISCORD_BYTES, "{secs} s");
+            let Some(p) = plan(secs * 1000, LIMIT, HD) else { continue };
+            assert!((p.video_kbps + p.audio_kbps) * 125 * secs < LIMIT, "{secs} s");
         }
     }
 
@@ -293,7 +299,7 @@ mod tests {
         let seen = std::cell::Cell::new(0.0);
         let limit = 400_000;
         assert!(fs::metadata(&input).unwrap().len() > 3 * limit);
-        ff.shrink(&input, &out, (1_000, 5_000), limit, &Cancel::default(), |f| {
+        ff.shrink(&input, &out, ((1_000, 5_000), &Sound::Same), limit, &Cancel::default(), |f| {
             assert!((0.0..=1.0).contains(&f));
             seen.set(f);
         })
@@ -305,7 +311,8 @@ mod tests {
 
         // Right up to the end, where the sound may outlast the picture.
         let whole = ff.duration_ms(&input).unwrap();
-        ff.shrink(&input, &out, (0, whole), limit, &Cancel::default(), |_| {}).unwrap();
+        ff.shrink(&input, &out, ((0, whole), &Sound::Silent), limit, &Cancel::default(), |_| {})
+            .unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
@@ -316,9 +323,10 @@ mod tests {
         let out = dir.path().join("out.mp4");
         let cancel = Cancel::default();
         cancel.cancel();
-        let result = ff.shrink(&input, &out, (0, 6_000), 400_000, &cancel, |_| {});
+        let result = ff.shrink(&input, &out, ((0, 6_000), &Sound::Same), 400_000, &cancel, |_| {});
         assert!(matches!(result, Err(Error::Cancelled)));
-        let result = ff.shrink(&input, &out, (0, 6_000), 9_000, &Cancel::default(), |_| {});
+        let result =
+            ff.shrink(&input, &out, ((0, 6_000), &Sound::Same), 9_000, &Cancel::default(), |_| {});
         assert!(matches!(result, Err(Error::TooLong)));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }

@@ -7,7 +7,7 @@
 
   interface Props {
     recording: Recording;
-    mediaUrl: string;
+    thumbnailsUrl: string;
     /** Its place in line as the list settles in. */
     order: number;
     onopen: () => void;
@@ -21,7 +21,7 @@
   }
   let {
     recording,
-    mediaUrl,
+    thumbnailsUrl,
     order,
     onopen,
     onfavorite,
@@ -53,7 +53,7 @@
       {#if picture !== "none"}
         <img
           class={{ ready: picture === "ready" }}
-          src={`${mediaUrl}/thumbnail/${recording.id}`}
+          src={`${thumbnailsUrl}/thumbnail/${recording.id}`}
           alt=""
           loading="lazy"
           onload={() => (picture = "ready")}
@@ -65,12 +65,13 @@
           Discord copy {Math.round(copying * 100)}%
         {:else}
           {#if recording.kind === "session"}session{/if}
+          {#if recording.highlight}<span class="auto">highlight</span>{/if}
           {duration(recording.duration_ms)}
         {/if}
       </span>
     </span>
     <span class="title" {title}>{title}</span>
-    <span class="meta mono muted">{clock(created)} / {size(recording.size_bytes)}</span>
+    <span class="meta mono muted">{clock(created)} / {recording.game ?? size(recording.size_bytes)}</span>
   </button>
   {#if renaming}
     <input
@@ -158,6 +159,9 @@
     border-radius: 5px;
     font-size: 11px;
     line-height: 20px;
+  }
+  .auto {
+    color: var(--amber);
   }
   .title,
   .meta {

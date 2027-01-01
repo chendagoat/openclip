@@ -6,7 +6,7 @@ use libobs_wrapper::{
     capabilities::{EncoderTypeInfo, ListValue, PropertyKind},
     context::ObsContext,
     data::{
-        audio::ObsAudioInfo,
+        audio::{AudioMixMask, ObsAudioInfo},
         object::ObsObjectTrait,
         output::{ObsOutputRef, ObsOutputTrait, ObsReplayBufferOutputRef},
         video::{ObsVideoInfo, ObsVideoInfoBuilder},
@@ -17,14 +17,16 @@ use libobs_wrapper::{
     graphics::Vec2,
     logger::ObsLogger,
     scenes::{ObsSceneRef, ObsTransformInfoBuilder, SceneItemTrait},
-    sources::ObsSourceRef,
+    sources::{ObsSourceAudioExt, ObsSourceRef},
+    sys as libobs,
     utils::{ObsPath, OutputInfo, StartupInfo, StartupPaths},
 };
 use openclip_core::{
     controller::{Recorder, RecorderResult},
-    settings::{Microphone, Settings},
+    settings::{CaptureMode, Microphone, Settings},
 };
 use std::{
+    ffi::CStr,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -60,10 +62,18 @@ pub struct ObsRecorder {
 struct Running {
     session: Option<PathBuf>,
     video: Arc<ObsVideoEncoder>,
-    audio: Arc<ObsAudioEncoder>,
+    /// One for each of [`capture::TRACKS`], or only the first.
+    audio: Vec<Arc<ObsAudioEncoder>>,
     encoder: String,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     picture: ObsSourceRef,
+    frames: Frames,
+}
+
+/// How many frames there should have been since the start, and how many were late.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Frames {
+    all: u32,
+    late: u32,
 }
 
 impl ObsRecorder {
@@ -84,6 +94,7 @@ impl ObsRecorder {
             startup = startup.set_startup_paths(paths);
         }
         let mut context = startup.start()?;
+        never_monitor(&context);
         let scene = context.scene("openclip", Some(0))?;
         let data = context.data()?;
         let replay =
@@ -132,10 +143,12 @@ impl ObsRecorder {
             .codec("aac")
             .best_available()
             .ok_or(Error::MissingPlugin("AAC audio"))?;
-        let mut audio_settings = audio_type.default_settings_mut()?;
-        audio_settings.set_int("bitrate", AUDIO_KBPS)?;
-        let audio =
-            self.context.create_audio_encoder(audio_type, "audio", Some(audio_settings), 0)?;
+        let mut audio = Vec::new();
+        for (track, name) in capture::TRACKS.iter().take(self.tracks()).enumerate() {
+            let mut data = audio_type.default_settings_mut()?;
+            data.set_int("bitrate", AUDIO_KBPS)?;
+            audio.push(self.context.create_audio_encoder(audio_type, *name, Some(data), track)?);
+        }
 
         // An encoder can be listed and still not work (an old driver, no free hardware session),
         // so the only real test is to start with it.
@@ -151,6 +164,7 @@ impl ObsRecorder {
                         audio,
                         encoder: encoder.id().to_owned(),
                         picture,
+                        frames: Frames::default(),
                     });
                     return Ok(());
                 }
@@ -187,6 +201,70 @@ impl ObsRecorder {
             && (running.session.is_none() || self.session.is_active().unwrap_or(false))
     }
 
+    /// Whether OBS gets a picture from the game or the screen. Only known on Windows, where a game
+    /// that can't be captured would otherwise go unnoticed.
+    pub fn sees_picture(&self) -> bool {
+        let Some(running) = self.running.as_ref().filter(|_| cfg!(windows)) else { return true };
+        let source = running.picture.__native_handle();
+        let width = self.scene.runtime().run_with_obs_result(move || {
+            // SAFETY: the handle keeps the source alive.
+            unsafe { libobs::obs_source_get_width(source.raw_ptr_unchecked()) }
+        });
+        width.map_or(true, |width| width > 0)
+    }
+
+    /// The game that OBS gets its picture from, by the name on its window.
+    pub fn game(&self) -> Option<String> {
+        if !cfg!(windows) || self.config.settings.capture != CaptureMode::Game {
+            return None;
+        }
+        let source = self.running.as_ref()?.picture.__native_handle();
+        let hooked = self.scene.runtime().run_with_obs_result(move || {
+            // SAFETY: the handle keeps the source alive. OBS fills `data`, whose text is copied
+            // before it is freed the way OBS's own calldata_free does it.
+            unsafe {
+                let handler = libobs::obs_source_get_proc_handler(source.raw_ptr_unchecked());
+                let mut data: libobs::calldata_t = std::mem::zeroed();
+                let text = |data: &libobs::calldata_t, name: &CStr| {
+                    let mut found = std::ptr::null();
+                    let ok = libobs::calldata_get_string(data, name.as_ptr(), &mut found);
+                    let found = (ok && !found.is_null()).then(|| CStr::from_ptr(found));
+                    found.map(|t| t.to_string_lossy().into_owned()).unwrap_or_default()
+                };
+                let mut hooked = false;
+                let into = (&raw mut hooked).cast();
+                let found = libobs::proc_handler_call(handler, c"get_hooked".as_ptr(), &mut data)
+                    && libobs::calldata_get_data(&data, c"hooked".as_ptr(), into, 1)
+                    && hooked;
+                let names = found.then(|| (text(&data, c"title"), text(&data, c"executable")));
+                libobs::bfree(data.stack.cast());
+                names
+            }
+        });
+        let (title, program) = hooked.ok()??;
+        game_name(&title, &program)
+    }
+
+    /// The share of frames since the last call that the graphics card drew or encoded too late.
+    /// Each of those shows the one before it again.
+    pub fn missed_frames(&mut self) -> f32 {
+        let Some(running) = &mut self.running else { return 0.0 };
+        let now = self.scene.runtime().run_with_obs_result(|| {
+            // SAFETY: OBS runs, and counts these for as long as it does.
+            unsafe {
+                let video = libobs::obs_get_video();
+                let skipped = libobs::video_output_get_skipped_frames(video);
+                Frames {
+                    all: libobs::obs_get_total_frames(),
+                    late: libobs::obs_get_lagged_frames() + skipped,
+                }
+            }
+        });
+        let Ok(now) = now else { return 0.0 };
+        let before = std::mem::replace(&mut running.frames, now);
+        missed(before, now)
+    }
+
     /// Lets go of the screen and the microphone. OBS can't stop drawing altogether, so it draws
     /// next to nothing until the next start.
     fn rest(&mut self) {
@@ -210,7 +288,9 @@ impl ObsRecorder {
         }
         let asked = Instant::now();
         self.last_clip = Some(asked);
-        Ok((self.replay.save_buffer()?.into(), asked))
+        // Long clips take a while on a hard drive, which writes at least 20 MB a second.
+        let patience = Duration::from_secs(30 + self.config.settings.clip_bytes() / 20_000_000);
+        Ok((self.replay.save_buffer_with_timeout(patience)?.into(), asked))
     }
 
     pub fn start_session(&mut self) -> Result<()> {
@@ -226,7 +306,7 @@ impl ObsRecorder {
         data.set_string("muxer_settings", "movflags=frag_keyframe+empty_moov+delay_moov")?;
         self.session.update_settings(data)?;
         self.session.set_video_encoder(running.video.clone())?;
-        self.session.set_audio_encoder(running.audio.clone(), 0)?;
+        set_sound(&self.session, &running.audio)?;
         self.session.start()?;
         running.session = Some(path);
         Ok(())
@@ -309,13 +389,17 @@ impl ObsRecorder {
                 Value::Int(i) => data.set_int(*key, *i)?,
             };
         }
-        Ok(self.scene.add_discovered_source(&kind, source.name, Some(data))?)
+        let item = self.scene.add_discovered_source(&kind, source.name, Some(data))?;
+        // Fails for a picture without sound, which has no use for it.
+        let tracks = AudioMixMask::from_bits(capture::tracks_of(source, &self.config.settings))?;
+        let _ = item.inner_source().set_audio_mixes(tracks);
+        Ok(item)
     }
 
     fn try_encoder(
         &self,
         encoder: &EncoderTypeInfo,
-        audio: &Arc<ObsAudioEncoder>,
+        audio: &[Arc<ObsAudioEncoder>],
     ) -> Result<Arc<ObsVideoEncoder>> {
         let s = &self.config.settings;
         let mut data = encoder.default_settings_mut()?;
@@ -338,15 +422,24 @@ impl ObsRecorder {
         let video = self.context.create_video_encoder(encoder, "video", Some(data))?;
         self.replay.update_settings(self.replay_settings()?)?;
         self.replay.set_video_encoder(video.clone())?;
-        self.replay.set_audio_encoder(audio.clone(), 0)?;
+        set_sound(&self.replay, audio)?;
         self.replay.start()?;
         Ok(video)
+    }
+
+    fn tracks(&self) -> usize {
+        if capture::splits_sound(&self.config.settings) {
+            capture::TRACKS.len()
+        } else {
+            1
+        }
     }
 
     fn replay_settings(&self) -> Result<ObsData> {
         let s = &self.config.settings;
         let seconds = i64::from(s.buffer_seconds);
-        let megabytes = seconds * (i64::from(s.bitrate_kbps) + AUDIO_KBPS) / 8 / 1000;
+        let megabytes =
+            seconds * (i64::from(s.bitrate_kbps) + AUDIO_KBPS * self.tracks() as i64) / 8 / 1000;
         let mut data = self.context.data()?;
         data.set_int("max_time_sec", seconds)?;
         // Room to spare, so time and not size decides how long clips are.
@@ -358,6 +451,22 @@ impl ObsRecorder {
         data.set_string("muxer_settings", "")?;
         data.set_bool("allow_spaces", true)?;
         Ok(data)
+    }
+}
+
+/// Names a speaker that doesn't exist as the one OBS plays sound on, which openclip never has it do.
+///
+/// Otherwise it is the default one, which openclip also records. OBS then remembers the source that
+/// records it, and forgets it only after its next round of sound (libobs 32.1,
+/// `monitoring_duplicating_source`). By that time the source is gone when the recorder is turned
+/// off, and reading it there has crashed all of openclip.
+fn never_monitor(context: &ObsContext) {
+    let done = context.runtime().run_with_obs_result(|| {
+        // SAFETY: OBS runs, and copies both texts.
+        unsafe { libobs::obs_set_audio_monitoring_device(c"none".as_ptr(), c"none".as_ptr()) }
+    });
+    if !matches!(done, Ok(true)) {
+        log::warn!("OBS keeps its speaker for listening along");
     }
 }
 
@@ -389,6 +498,17 @@ impl Drop for ObsRecorder {
             log::error!("could not stop recording cleanly: {e}");
         }
     }
+}
+
+/// Gives an output its sound tracks, and takes away those of an earlier start.
+fn set_sound(output: &impl ObsOutputTrait, tracks: &[Arc<ObsAudioEncoder>]) -> Result<()> {
+    for slot in 0..capture::TRACKS.len() {
+        match tracks.get(slot) {
+            Some(track) => output.set_audio_encoder(track.clone(), slot)?,
+            None => output.clear_audio_encoder(slot)?,
+        }
+    }
+    Ok(())
 }
 
 /// Stops it the hard way if it doesn't end in time, so it never goes on unseen.
@@ -428,6 +548,25 @@ fn video_info(settings: &Settings, screen: &Screen) -> ObsVideoInfo {
         // OBS's own default. The one in the bindings, Lanczos, reads twice as many pixels.
         .scale_type(ObsScaleType::Bicubic)
         .build()
+}
+
+/// What to call a game: what its window says, or its program if that says nothing useful.
+fn game_name(title: &str, program: &str) -> Option<String> {
+    let title = title.replace(['™', '®', '©'], "");
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let program = program.strip_suffix(".exe").unwrap_or(program);
+    let name = if (1..=48).contains(&title.chars().count()) { &title } else { program };
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+fn missed(before: Frames, now: Frames) -> f32 {
+    let all = now.all.saturating_sub(before.all);
+    let late = now.late.saturating_sub(before.late);
+    if all == 0 {
+        return 0.0;
+    }
+    late as f32 / all as f32
 }
 
 /// Shrinks the screen to `limit` lines, keeping its shape. Never enlarges.
@@ -526,6 +665,15 @@ impl Recorder for ObsRecorder {
     fn is_healthy(&self) -> bool {
         ObsRecorder::is_healthy(self)
     }
+    fn sees_picture(&self) -> bool {
+        ObsRecorder::sees_picture(self)
+    }
+    fn missed_frames(&mut self) -> f32 {
+        ObsRecorder::missed_frames(self)
+    }
+    fn game(&self) -> Option<String> {
+        ObsRecorder::game(self)
+    }
     fn encoder(&self) -> Option<String> {
         ObsRecorder::encoder(self).map(str::to_owned)
     }
@@ -539,7 +687,25 @@ impl Recorder for ObsRecorder {
 
 #[cfg(test)]
 mod tests {
-    use super::output_size;
+    use super::{game_name, missed, output_size, Frames};
+
+    #[test]
+    fn names_games_after_their_window() {
+        let name = |title, program| game_name(title, program).unwrap_or_default();
+        assert_eq!(name("Counter-Strike 2", "cs2.exe"), "Counter-Strike 2");
+        assert_eq!(name("  ELDEN RING™ ", "eldenring.exe"), "ELDEN RING");
+        assert_eq!(name("", "game/bin/hades2.exe"), "hades2");
+        assert_eq!(name(&"x".repeat(90), "ffplay.exe"), "ffplay");
+        assert_eq!(game_name("", ""), None);
+    }
+
+    #[test]
+    fn counts_late_frames_since_the_last_look() {
+        let at = |all, late| Frames { all, late };
+        assert_eq!(missed(at(100, 5), at(200, 30)), 0.25);
+        assert_eq!(missed(at(100, 5), at(100, 5)), 0.0);
+        assert_eq!(missed(at(900, 90), at(60, 0)), 0.0); // counted anew
+    }
 
     #[test]
     fn output_keeps_its_shape_and_never_grows() {

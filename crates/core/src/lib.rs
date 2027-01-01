@@ -29,6 +29,10 @@ pub enum Error {
     TooLong,
     #[error("nothing could be written to the recordings folder; is the drive full?")]
     Empty,
+    #[error("the recordings drive is full: a clip takes about {needed} MB and {free} MB is left")]
+    Full { needed: u64, free: u64 },
+    #[error("openclip is still saving or moving videos; try again in a moment")]
+    Busy,
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]

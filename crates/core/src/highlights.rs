@@ -6,9 +6,13 @@ use std::time::{Duration, Instant};
 /// Kept before a kill, and after it.
 const BEFORE: Duration = Duration::from_secs(5);
 const AFTER: Duration = Duration::from_secs(4);
+
 /// How long before its start would be lost a play is saved. A keyframe, the time between two
-/// checks and the recorder's own wait take about half of it, and a clip being saved the rest.
-const MARGIN: Duration = Duration::from_secs(5);
+/// checks and the recorder's own wait take up to 2.6 seconds. The rest is for a clip that is being
+/// saved, which takes longer the longer the buffer is. Any more would split plays for nothing.
+fn margin(buffer: Duration) -> Duration {
+    Duration::from_secs(3) + (buffer / 60).min(Duration::from_secs(2))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kill {
@@ -76,7 +80,7 @@ impl Plays {
     /// because every save writes all of it, and one can hold several plays.
     pub fn due(&self, buffer: Duration) -> Option<Instant> {
         let first = self.kills.first()?.at;
-        Some(first + buffer.saturating_sub(BEFORE + MARGIN).max(AFTER))
+        Some(first + buffer.saturating_sub(BEFORE + margin(buffer)).max(AFTER))
     }
 
     /// Takes the plays to cut from a save that was asked for at `asked`: all that can't go on any
@@ -98,9 +102,19 @@ impl Plays {
         plays
     }
 
-    /// Takes everything there is, because recording ends at `asked`.
+    /// Gives up the oldest play, and returns how many kills that were. The others may still be in
+    /// the recorder's memory.
+    pub fn drop_oldest(&mut self) -> usize {
+        let count = groups(&self.kills).first().map_or(0, |kills| kills.len());
+        self.kills.drain(..count);
+        count
+    }
+
+    /// Takes everything there is, because recording ends at `asked`. Kills can come in while that
+    /// happens, and those weren't recorded.
     pub fn take_all(&mut self, asked: Instant) -> Vec<Play> {
-        let kills = std::mem::take(&mut self.kills);
+        let mut kills = std::mem::take(&mut self.kills);
+        kills.retain(|k| k.at <= asked);
         let plays = groups(&kills).into_iter().filter_map(Play::of);
         plays.map(|p| Play { end: p.end.min(asked), ..p }).collect()
     }
@@ -169,6 +183,8 @@ mod tests {
     fn kills_close_together_share_a_highlight() {
         assert_eq!(saved(30, &[10, 13, 18]), [(5, 22, 3)]);
         assert_eq!(saved(30, &[10, 30]), [(5, 14, 1), (25, 34, 1)]);
+        // With the shortest buffer too.
+        assert_eq!(saved(15, &[10, 12]), [(5, 16, 2)]);
         // Two at the same moment.
         assert_eq!(saved(30, &[10, 10]), [(5, 14, 2)]);
     }
@@ -186,6 +202,7 @@ mod tests {
     fn one_save_holds_several_plays() {
         let (zero, mut plays) = (zero(), Plays::default());
         plays.add([10, 40, 80].map(|t| kill(zero + s(t))));
+        // 290 seconds after the first kill.
         assert_eq!(plays.due(s(300)), Some(zero + s(300)));
         assert_eq!(plays.take(zero + s(300)).len(), 3);
     }
@@ -195,7 +212,7 @@ mod tests {
         let (zero, mut plays) = (zero(), Plays::default());
         plays.add([10, 28].map(|t| kill(zero + s(t))));
         assert_eq!(plays.take(zero + s(33)).len(), 1);
-        assert_eq!(plays.due(s(30)), Some(zero + s(48)));
+        assert_eq!(plays.due(s(30)), Some(zero + Duration::from_millis(49_500)));
     }
 
     #[test]
@@ -215,6 +232,15 @@ mod tests {
         let all = plays.take_all(zero + s(2));
         assert_eq!((all.len(), all[0].end), (1, zero + s(2)));
         assert!(plays.is_empty() && plays.due(s(30)).is_none());
+    }
+
+    #[test]
+    fn kills_after_the_recording_ended_are_left_out() {
+        let (zero, mut plays) = (zero(), Plays::default());
+        plays.add([0, 11, 30].map(|t| kill(zero + s(t))));
+        let all = plays.take_all(zero + s(10));
+        assert_eq!(all.iter().map(|p| p.kills).collect::<Vec<_>>(), [1]);
+        assert!(plays.is_empty());
     }
 
     #[test]

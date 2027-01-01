@@ -2,6 +2,8 @@ use crate::{store, Error, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -24,6 +26,9 @@ pub struct Recording {
     pub size_bytes: u64,
     #[serde(default)]
     pub favorite: bool,
+    /// What was played, if openclip could tell.
+    #[serde(default)]
+    pub game: Option<String>,
     /// A highlight from Deathmatch that the player hasn't kept or deleted yet.
     #[serde(default)]
     pub undecided: bool,
@@ -61,8 +66,22 @@ impl Library {
     /// Recordings whose file is there, newest first. Missing files (an unplugged drive, say) keep
     /// their entry, so titles and favorites come back with them.
     pub fn list(&self) -> Vec<Recording> {
-        let mut list: Vec<_> =
-            self.index.recordings.iter().filter(|r| r.path.is_file()).cloned().collect();
+        // Reading a folder once is much faster than asking for every file in it.
+        let mut folders: HashMap<&Path, HashSet<OsString>> = HashMap::new();
+        let mut list = Vec::new();
+        for r in &self.index.recordings {
+            let (Some(folder), Some(name)) = (r.path.parent(), r.path.file_name()) else {
+                continue;
+            };
+            let files = folders.entry(folder).or_insert_with(|| {
+                let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+                let files = entries.filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+                files.map(|e| e.file_name()).collect()
+            });
+            if files.contains(name) || r.path.is_file() {
+                list.push(r.clone());
+            }
+        }
         list.sort_by_key(|r| std::cmp::Reverse((r.created_at, r.id)));
         list
     }
@@ -111,6 +130,7 @@ impl Library {
             duration_ms,
             size_bytes: fs::metadata(path)?.len(),
             favorite: false,
+            game: None,
             undecided,
         };
         self.index.next_id += 1;
@@ -132,6 +152,15 @@ impl Library {
     pub fn set_favorite(&mut self, id: u64, favorite: bool) -> Result<()> {
         self.get_mut(id)?.favorite = favorite;
         self.save()
+    }
+
+    /// Notes down what was played.
+    pub fn set_game(&mut self, id: u64, game: Option<String>) -> Result<Recording> {
+        if game.is_some() {
+            self.get_mut(id)?.game = game;
+            self.save()?;
+        }
+        self.get(id).cloned()
     }
 
     /// Keeps every highlight that was waiting for an answer.
@@ -158,10 +187,6 @@ impl Library {
         }
         self.index.recordings.retain(|r| r.id != id);
         self.save()
-    }
-
-    pub fn total_bytes(&self) -> u64 {
-        self.list().iter().map(|r| r.size_bytes).sum()
     }
 
     /// What to delete to get the highlights under `limit`, or everything else: oldest first, never
@@ -280,6 +305,17 @@ pub(crate) fn is_highlight(path: &Path) -> bool {
         number.starts_with(|c: char| c.is_ascii_digit())
             && number.bytes().all(|b| b.is_ascii_digit() || b == b' ')
     })
+}
+
+/// Whether this is the name of a clip that was trimmed from another recording.
+pub(crate) fn is_trim(path: &Path) -> bool {
+    let Some((Kind::Clip, after)) = read_name(path) else { return false };
+    after.rsplit_once(" trim ").is_some_and(|(_, n)| n.parse::<u32>().is_ok())
+}
+
+/// Whether openclip gives files names like this.
+pub(crate) fn is_ours(path: &Path) -> bool {
+    read_name(path).is_some()
 }
 
 /// The kind of recording that a file's name tells of, and what follows the time in it.
@@ -453,7 +489,6 @@ mod tests {
         assert_eq!(lib.cleanup_plan(200, false), [old, mid]);
         assert_eq!(lib.enforce_limit(0, false), [old, mid]);
         assert_eq!(lib.list().iter().map(|r| r.id).collect::<Vec<_>>(), [new, fav]);
-        assert_eq!(lib.total_bytes(), 200);
     }
 
     #[test]

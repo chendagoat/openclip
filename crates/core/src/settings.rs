@@ -31,6 +31,8 @@ pub struct Settings {
     pub output_height: Option<u32>,
     pub capture: CaptureMode,
     pub game_audio: bool,
+    /// Leaves out every other program, such as music and voice chat. Needs [`CaptureMode::Game`].
+    pub only_game_audio: bool,
     pub microphone: bool,
     /// `None` is whichever one the system uses.
     pub microphone_device: Option<Microphone>,
@@ -38,6 +40,8 @@ pub struct Settings {
     pub session_hotkey: String,
     /// 0 means no limit.
     pub storage_limit_gb: u32,
+    /// What copies for Discord have to fit in: 10, which everyone can send, or 25.
+    pub discord_mb: u32,
     pub start_buffer_on_launch: bool,
     /// Ask GitHub now and then whether there is a newer openclip.
     pub check_updates: bool,
@@ -49,6 +53,8 @@ pub struct Settings {
     pub cs2_highlights: Option<bool>,
     /// The player knows that the recorder turns on together with CS2.
     pub cs2_told: bool,
+    /// The player has seen what highlights look like, after the first game with some.
+    pub cs2_shown: bool,
     /// Shows that a report comes from the game and not from another program.
     pub cs2_secret: Option<String>,
     /// For highlights alone; `storage_limit_gb` is for everything else. 0 means no limit.
@@ -67,17 +73,20 @@ impl Default for Settings {
             output_height: None,
             capture: CaptureMode::Game,
             game_audio: true,
+            only_game_audio: false,
             microphone: false,
             microphone_device: None,
             clip_hotkey: "F8".into(),
             session_hotkey: "F9".into(),
             storage_limit_gb: 50,
+            discord_mb: 10,
             start_buffer_on_launch: true,
             check_updates: true,
             started: false,
             toured: false,
             cs2_highlights: None,
             cs2_told: false,
+            cs2_shown: false,
             cs2_secret: None,
             highlight_limit_gb: 10,
             wayland_token: None,
@@ -87,7 +96,22 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
-        Ok(store::load::<Self>(path)?.sanitized())
+        Ok(store::load_or(path, Self::rescued)?.sanitized())
+    }
+
+    /// What can be read of settings that can't be read as a whole, as when a newer openclip wrote
+    /// them. One odd value must not reset the folder, the hotkeys and everything else.
+    fn rescued(text: &str) -> Self {
+        let mut settings = Self::default();
+        let all: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(text).unwrap_or_default();
+        for (name, value) in all {
+            match settings.with([(name.clone(), value)].into_iter().collect()) {
+                Ok(with) => settings = with,
+                Err(e) => log::warn!("the setting {name} goes back to its default: {e}"),
+            }
+        }
+        settings
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -108,6 +132,7 @@ impl Settings {
         self.buffer_seconds = self.buffer_seconds.clamp(5, 600);
         self.fps = self.fps.clamp(15, 240);
         self.bitrate_kbps = self.bitrate_kbps.clamp(1_000, 150_000);
+        self.discord_mb = if self.discord_mb > 10 { 25 } else { 10 };
         // H.264 needs even dimensions.
         self.output_height = self.output_height.map(|h| h.clamp(360, 4320) & !1);
         self
@@ -116,6 +141,16 @@ impl Settings {
     /// Whether to record as soon as openclip opens.
     pub fn starts_by_itself(&self) -> bool {
         self.started && self.start_buffer_on_launch
+    }
+
+    /// About what one clip takes, sound included.
+    pub fn clip_bytes(&self) -> u64 {
+        u64::from(self.buffer_seconds) * (u64::from(self.bitrate_kbps) + 600) * 125
+    }
+
+    /// A little under what Discord allows, so it fits whichever way the megabytes are counted.
+    pub fn discord_bytes(&self) -> u64 {
+        u64::from(self.discord_mb) * 980_000
     }
 
     pub fn storage_limit_bytes(&self) -> Option<u64> {
@@ -127,7 +162,7 @@ impl Settings {
     }
 }
 
-fn bytes(limit_gb: u32) -> Option<u64> {
+pub(crate) fn bytes(limit_gb: u32) -> Option<u64> {
     (limit_gb > 0).then(|| u64::from(limit_gb) * 1_000_000_000)
 }
 
@@ -170,6 +205,21 @@ mod tests {
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
         let kept = std::fs::read_to_string(dir.path().join("settings.json.corrupt")).unwrap();
         assert_eq!(kept, "{not json");
+    }
+
+    #[test]
+    fn one_odd_value_leaves_the_others_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let text = r#"{"capture": "window", "bitrate_kbps": 40000, "fps": "fast", "clip_hotkey": "F6",
+            "recordings_dir": "E:/clips", "toured": true}"#;
+        std::fs::write(&path, text).unwrap();
+        let s = Settings::load(&path).unwrap();
+        assert_eq!((s.capture, s.fps), (CaptureMode::Game, 60));
+        assert_eq!((s.bitrate_kbps, s.clip_hotkey.as_str(), s.toured), (40_000, "F6", true));
+        assert_eq!(s.recordings_dir, Some("E:/clips".into()));
+        let kept = std::fs::read_to_string(dir.path().join("settings.json.corrupt")).unwrap();
+        assert_eq!(kept, text);
     }
 
     #[test]

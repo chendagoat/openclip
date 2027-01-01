@@ -28,6 +28,7 @@
     if (snap.problems.engine) return "Can't record right now";
     if (!s.ready) return "Getting ready";
     if (!s.buffering) return "Off. Nothing is being held.";
+    if (s.condition.blind && snap.settings.capture === "game") return "Waiting for a fullscreen game";
     if (held < length) return `Holding ${duration(held)} so far`;
     return `Holding the last ${spoken(snap.settings.buffer_seconds).replace(/^1 /, "")}`;
   });

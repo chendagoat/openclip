@@ -51,12 +51,12 @@ continue in a new highlight.
 - **WHEN** the clip length is 15 seconds and the player makes one kill
 - **THEN** the highlight still holds the 5 seconds before the kill and the 4 seconds after it
 
-### Requirement: Cuts are exact to about a second
+### Requirement: Cuts are exact without re-encoding
 Highlights SHALL be cut without re-encoding, and SHALL NOT start later or end earlier than asked because of it.
 
 #### Scenario: The cut falls between two keyframes
 - **WHEN** the start of a highlight isn't on a keyframe
-- **THEN** the highlight starts at the keyframe before it, up to about a second earlier
+- **THEN** the file holds what comes after the keyframe before it, and playing it begins at the asked moment
 
 ### Requirement: The player's own clips come first
 Saving highlights SHALL NOT make a clip or session that the player asks for fail.
@@ -75,7 +75,7 @@ Saving highlights SHALL NOT make a clip or session that the player asks for fail
 
 ### Requirement: A failed highlight is not an interruption
 If a highlight can't be saved, openclip SHALL note it in the log, leave no partial file behind, and go on with the
-next one. It SHALL NOT interrupt the game with an error, and SHALL show the last failure in the Games tab until a
+next one. It SHALL NOT interrupt the game with an error, and SHALL show the last failure in the Games page until a
 highlight is saved again.
 
 #### Scenario: One save fails
@@ -84,7 +84,7 @@ highlight is saved again.
 
 #### Scenario: The drive is full
 - **WHEN** several highlights in a row can't be saved
-- **THEN** the game isn't interrupted, and the Games tab says why the last one failed
+- **THEN** the game isn't interrupted, and the Games page says why the last one failed
 
 #### Scenario: openclip is closed while it cuts
 - **WHEN** the player quits openclip while a highlight is being cut
@@ -118,9 +118,31 @@ to keep them.
 - **WHEN** the player plays Deathmatch and then a competitive match
 - **THEN** only the highlights from Deathmatch wait for an answer
 
+### Requirement: The first highlights are shown once
+When CS2 closes for the first time with highlights saved, openclip SHALL show the player, once, that it saved them and
+where they are. It SHALL do that under the same conditions as the question about Deathmatch, and in the same dialog if
+that question is due too.
+
+#### Scenario: The first game with kills
+- **WHEN** CS2 closes and highlights were saved for the first time
+- **THEN** the window opens and shows how many there are, with up to three of them to watch
+
+#### Scenario: Never again
+- **WHEN** the player closes that dialog in any way
+- **THEN** it doesn't come back, after later games or later starts
+
+#### Scenario: A first game without kills
+- **WHEN** CS2 closes and there are no highlights
+- **THEN** nothing is shown, and the first game with kills still counts as the first
+
 ### Requirement: openclip asks about Deathmatch when the game closes
 When CS2 closes and Deathmatch highlights are undecided, openclip SHALL open its window and ask whether to keep them,
-saying how many there are and how much space they take. It SHALL NOT ask while CS2 is open.
+saying how many there are and how much space they take. It SHALL NOT ask while CS2 is open,
+nor open its window over another fullscreen program.
+
+#### Scenario: Another game is open by then
+- **WHEN** CS2 closes and another game fills the screen
+- **THEN** the window opens only after that game no longer does, and doesn't take the keyboard
 
 #### Scenario: Keep
 - **WHEN** the player chooses to keep them
@@ -139,7 +161,7 @@ saying how many there are and how much space they take. It SHALL NOT ask while C
 - **THEN** openclip doesn't ask yet
 
 #### Scenario: No Deathmatch
-- **WHEN** CS2 closes and no Deathmatch highlights are undecided
+- **WHEN** CS2 closes, no Deathmatch highlights are undecided, and the first highlights were shown before
 - **THEN** openclip doesn't open its window or ask anything
 
 #### Scenario: Undecided highlights and the limit
@@ -150,17 +172,18 @@ saying how many there are and how much space they take. It SHALL NOT ask while C
 - **WHEN** the player moves their videos to another folder while some highlights are undecided
 - **THEN** those move too, and still wait for an answer
 
-### Requirement: Games have a tab of their own
-Settings SHALL have a Games tab on its right side, apart from the normal settings, that holds everything about game
-highlights: the CS2 switch, its connection and the storage limit for highlights.
+### Requirement: Games have a page of their own
+The window SHALL have a Games page, listed above Settings. It SHALL show a tile with the name, state and switch of each
+game that openclip makes highlights of. Below the tiles it SHALL hold the settings of the chosen game, and apart from
+those the ones that all games share, such as the storage limit for highlights.
 
-#### Scenario: Opening the tab
-- **WHEN** the player opens Settings and chooses Games
-- **THEN** the game settings replace the normal ones, and choosing General brings those back
+#### Scenario: Opening the page
+- **WHEN** the player chooses Games in the sidebar
+- **THEN** a tile for CS2 shows whether highlights are on and how the connection is, with its settings below
 
-#### Scenario: Using the keyboard
-- **WHEN** the player moves between the tabs with the arrow keys
-- **THEN** the tab that has the focus is shown
+#### Scenario: More than one game
+- **WHEN** openclip knows several games and the player chooses a tile
+- **THEN** that game's settings replace the other's, and the shared ones stay
 
 ### Requirement: Saving is quiet
 While a game is running, openclip SHALL NOT bring its window forward or play a sound because of a highlight.

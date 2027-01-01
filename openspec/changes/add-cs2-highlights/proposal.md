@@ -16,7 +16,7 @@ The README already names CS2 as the first game to get automatic highlights.
 - The recorder turns on when CS2 opens, and off when it closes if openclip turned it on. openclip itself has to be
   open, because it doesn't start with Windows. **This changes a promise:** until now openclip recorded nothing until
   the player turned the recorder on.
-- A new **Games** tab on the right side of Settings, apart from the normal settings. It holds the CS2 switch, its
+- A new **Games** page in the sidebar above Settings, with a tile for each game. It holds the CS2 switch, its
   connection status and the storage limit for highlights.
 - Deathmatch kills are saved but kept out of the library. When CS2 closes, openclip asks whether to keep them,
   and asks again when its window next opens if there was no answer.
@@ -36,7 +36,7 @@ The README already names CS2 as the first game to get automatic highlights.
 - One video that joins a whole match's highlights.
 - Starting a session (F9) when a game launches, or the recorder for any game but CS2.
 - Clips for assists, deaths, round wins or bomb plants.
-- macOS, which CS2 doesn't run on. The Games tab isn't shown there.
+- macOS, which CS2 doesn't run on. The Games page isn't shown there.
 - Reading the screen or the game's memory. openclip uses only what CS2 itself sends.
 
 ## Capabilities
@@ -59,7 +59,7 @@ None. The repository has no OpenSpec specs yet.
   and a new mark on library entries. Older library and settings files must still load.
 - **`src-tauri`**: a second local web server, which only this computer can reach, and finding the CS2 folder.
 - **`crates/engine`**: saving a clip also returns when it was asked for, so cuts land in the right place.
-- **`ui`**: the Games tab, the one-time notice, the Deathmatch question, the highlight mark and the second limit.
+- **`ui`**: the Games page, the one-time notice, the Deathmatch question, the first highlights shown once, the highlight mark and the second limit.
 - **Installer**: the Windows uninstaller removes openclip's file from CS2's folder.
 - **Dependencies**: `winreg` on Windows, to find Steam. It is already in `Cargo.lock` for building.
 - **Outside openclip**: one file in CS2's `cfg` folder. Removing the Linux packages leaves it behind unless the

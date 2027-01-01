@@ -1,4 +1,4 @@
-import type { Moved, Recording, Settings } from "./api";
+import type { Moved, Settings, Snapshot } from "./api";
 import { size } from "./format";
 
 /** A length in words: "30 seconds", "5 hours 33 minutes". */
@@ -25,7 +25,9 @@ export function effects(s: Settings, used: number) {
     length: `Each clip reaches back ${spoken(s.buffer_seconds)} and takes about ${clip}. The recorder uses that much memory while it's on.`,
     launch: s.start_buffer_on_launch
       ? "You can save a clip as soon as openclip is open."
-      : "Nothing is held, and no clip can be saved, until you turn the recorder on.",
+      : s.cs2_highlights
+        ? "Nothing is held, and no clip can be saved, until you turn the recorder on or open CS2."
+        : "Nothing is held, and no clip can be saved, until you turn the recorder on.",
     clipKey: s.clip_hotkey
       ? `Press it in game to keep the last ${spoken(s.buffer_seconds)}.`
       : "Without a key, only the Save clip button works.",
@@ -52,22 +54,67 @@ export function effects(s: Settings, used: number) {
           : "Smooth even at half speed, for about twice the work of 60.",
     quality: `An hour takes about ${hour}, a clip about ${clip}.`,
     game: s.game_audio
-      ? "You hear everything the computer plays, voice chat included."
+      ? s.only_game_audio && s.capture === "game"
+        ? "You hear only the game. Music and voice chat in other programs stay out."
+        : "You hear everything the computer plays, voice chat included."
       : s.microphone
         ? "Clips have your voice and nothing else."
         : "Clips are silent.",
     mic: s.microphone
       ? s.game_audio
-        ? "Your voice is mixed into the game sound and can't be taken out later."
+        ? "Your voice is in every clip. You can turn it down or off in each one later."
         : "Your voice is in every clip."
       : "Your voice isn't recorded.",
     updates: s.check_updates
       ? "Asks GitHub twice a day if there's a newer openclip, and says nothing about you or your clips. You choose when to install it."
       : "You'd only hear about a new version by looking for it yourself.",
     limit: s.storage_limit_gb
-      ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. When it's full, the oldest recordings go first. Favorites stay.`
+      ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. When it's full, the oldest recordings go first. Favorites stay.${s.cs2_highlights ? " Highlights have their own limit under Games." : ""}`
       : `Nothing is ever deleted to make room. You've used ${size(used)} so far.`,
   };
+}
+
+/** How long after a kill its highlight is saved, in seconds. Same rule as `highlights.rs`. */
+export const highlightDelay = (buffer: number) =>
+  Math.max(4, buffer - 5 - Math.min(5, 3 + buffer / 60));
+
+/** What the highlights' own storage limit does. */
+export const highlightLimit = (limitGb: number, used: number) =>
+  limitGb
+    ? `You've used ${size(used)}. When it's full, the oldest highlights go first. Favorites stay, and so do your own clips and sessions.`
+    : `No highlight is ever deleted to make room. You've used ${size(used)} so far.`;
+
+/** What would spoil the next clip, and what to do about it. */
+export function warnings({ status, settings: s }: Pick<Snapshot, "status" | "settings">) {
+  const { misses_game, slow, no_microphone, little_space } = status.condition;
+  const list: { strong: string; text: string; screen?: boolean }[] = [];
+  if (misses_game && s.capture === "game")
+    list.push({
+      strong: "openclip can't see your game.",
+      text: "Clips would be black. Some games don't let other programs in, and other recorders can be in the way. Recording the whole screen works with every game.",
+      screen: true,
+    });
+  else if (misses_game)
+    list.push({
+      strong: "openclip can't see your screen.",
+      text: "Clips would be black. Close other recorders, then turn the recorder off and on.",
+    });
+  if (slow)
+    list.push({
+      strong: "Your PC can't keep up.",
+      text: "Clips stutter. A lower resolution or fewer frames per second in Settings helps, and so does closing other recorders.",
+    });
+  if (no_microphone)
+    list.push({
+      strong: `${s.microphone_device?.name ?? "Your microphone"} isn't plugged in.`,
+      text: "Your voice is missing from clips until it is.",
+    });
+  if (little_space !== null)
+    list.push({
+      strong: "The recordings drive is almost full.",
+      text: `${little_space ? `About ${size(little_space)} is` : "Nothing is"} left. Clips can't be saved once it runs out.`,
+    });
+  return list;
 }
 
 const recordings = (n: number) => `${n} recording${n === 1 ? "" : "s"}`;
@@ -96,32 +143,16 @@ export function folderEffect(elsewhere: number): string {
     : "New recordings go here. Moving your videos takes the ones you have to another folder too.";
 }
 
-const DISCORD_BYTES = 19e6;
-/** Past this nothing watchable fits. Same limit as `shrink::plan`. */
-const LONGEST_MS = 8 * 60_000;
-
 /** What making a copy for Discord would do to this much of a recording. */
-export function discord(ms: number, bytes: number, trimmed: boolean) {
-  if (!trimmed && bytes <= DISCORD_BYTES)
-    return { fits: true, effect: "Already small enough. It's copied as it is." };
-  if (ms > LONGEST_MS)
-    return { fits: false, effect: "Too long to fit in 19 MB. Trim it to 8 minutes or less." };
-  if (ms <= 40_000) return { fits: true, effect: "Fits it in 19 MB. It stays sharp." };
-  if (ms <= 120_000)
-    return { fits: true, effect: "Fits it in 19 MB. A little softer than the original." };
-  return { fits: true, effect: "Fits it in 19 MB, but it gets blurry. Shorter cuts look better." };
-}
-
-/** What a storage limit would delete right away. Same rule as `Library::cleanup_plan`. */
-export function wouldDelete(newestFirst: Recording[], limitGb: number): Recording[] {
-  if (!limitGb) return [];
-  let total = newestFirst.reduce((sum, r) => sum + r.size_bytes, 0);
-  const gone: Recording[] = [];
-  for (const r of newestFirst.slice(1).reverse()) {
-    if (total <= limitGb * 1e9) break;
-    if (r.favorite) continue;
-    total -= r.size_bytes;
-    gone.push(r);
-  }
-  return gone;
+export function discord(ms: number, bytes: number, changed: boolean, limitMb: number) {
+  const limit = limitMb * 980_000; // the same as `Settings::discord_bytes`
+  if (!changed && bytes <= limit) return { fits: true, effect: "It's small enough as it is." };
+  // Past this nothing watchable fits. The same as in `shrink::plan`: 95% of it, at 296 kbps.
+  const longest = (limit * 8 * 0.95) / 296;
+  if (ms > longest)
+    return { fits: false, effect: `Too long for that. Cut it to ${Math.floor(longest / 60_000)} minutes.` };
+  const kbps = (limit * 8) / ms;
+  if (kbps >= 3_500) return { fits: true, effect: "It stays sharp." };
+  if (kbps >= 1_200) return { fits: true, effect: "A little softer." };
+  return { fits: true, effect: "It gets blurry. Shorter looks better." };
 }

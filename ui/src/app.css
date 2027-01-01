@@ -205,6 +205,25 @@ label:has(input:focus-visible) {
   opacity: 1;
 }
 
+/* A part of the settings: its name on the left, its rows on the right. */
+.group {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 720px);
+  gap: 24px;
+  margin-bottom: 40px;
+}
+.group h2 {
+  padding-top: 10px;
+  font-size: 17px;
+  line-height: 1.4;
+}
+@media (max-width: 960px) {
+  .group {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
 @keyframes settle-in {
   from {
     opacity: 0;

@@ -67,6 +67,14 @@ pub fn refresh(app: &AppHandle) {
     let status = state.controller.status();
     let session = if status.session { "Stop session" } else { "Record session" };
     let recorder = if status.buffering { "Turn recorder off" } else { "Turn recorder on" };
+    let doing = match (&status.problem, status.buffering) {
+        (Some(_), false) => "openclip can't record",
+        (_, true) => "openclip is recording",
+        _ => "openclip, recorder off",
+    };
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(doing));
+    }
     let _ = items.save.set_enabled(status.buffering);
     let _ = items.session.set_text(session);
     let _ = items.session.set_enabled(status.ready);

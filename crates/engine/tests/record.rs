@@ -63,6 +63,27 @@ fn longest_gap(path: &Path) -> f64 {
     gap as f64 / unit.trim().parse::<f64>().unwrap()
 }
 
+/// The longest and the shortest time between two frames that follow each other, in seconds.
+/// Editors only keep picture and sound together if all of them are the same.
+fn frame_times(path: &Path) -> (f64, f64) {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let time = |line: &str| line.trim_end_matches(',').trim().parse::<f64>().ok();
+    let mut times: Vec<f64> = text.lines().filter_map(time).collect();
+    times.sort_by(f64::total_cmp);
+    assert!(times.len() > 30);
+    // Frames are encoded slightly out of order, so the last one can be there without the two that
+    // should have come before it.
+    times.truncate(times.len() - 4);
+    let gaps = || times.windows(2).map(|t| t[1] - t[0]);
+    (gaps().fold(0.0, f64::max), gaps().fold(1.0, f64::min))
+}
+
 // One test, because OBS can only run once per process.
 #[test]
 #[ignore = "needs a display and OBS"]
@@ -95,6 +116,8 @@ fn records_clips_and_sessions() {
     assert!(matches!(rec.start_session(), Err(Error::SessionRunning)));
     sleep(Duration::from_secs(9));
     assert!(rec.is_healthy());
+    assert!(rec.sees_picture());
+    println!("missed frames: {}", rec.missed_frames());
 
     // A clip saved while a session records is about as long as the buffer, not the session.
     let (clip, asked) = rec.save_clip().unwrap();
@@ -116,6 +139,11 @@ fn records_clips_and_sessions() {
     assert_intact(&session);
     println!("microphones: {:?}", rec.microphones().unwrap());
     assert_intact(&clip);
+    for file in [&clip, &session] {
+        let (longest, shortest) = frame_times(file);
+        println!("between frames: {shortest} to {longest} s");
+        assert!(longest - shortest < 0.002, "the frame rate changes");
+    }
 
     assert!(rec.is_healthy());
 

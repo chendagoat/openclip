@@ -25,7 +25,8 @@ What shapes the approach:
   settings wait, so the recorder can run with another clip length than the settings say (`recording_with`).
 - `save_clip` sleeps for up to about a second when the last save was under a second ago, because OBS names clips
   by the second.
-- Videos have a keyframe every second, and trims copy from the keyframe at or before the chosen point.
+- Videos have a keyframe every second, and trims copy from the keyframe at or before the chosen point. What comes before the point is
+  marked as not to be shown.
 - openclip finds its own recordings by file name (`kind_of` in `library.rs`), and stops listing files whose name
   it doesn't recognize. `store::load` sets the whole library file aside if any part of it can't be read.
 - CS2's Game State Integration reads `game/csgo/cfg/gamestate_integration_<name>.cfg` when the game starts, and
@@ -40,7 +41,7 @@ What shapes the approach:
 **Non-Goals:**
 - Writing only part of the replay buffer. OBS has no call for it.
 - Smaller highlight files through re-encoding.
-- Frame-accurate cuts.
+- Re-encoding for cuts.
 
 ## Architecture
 
@@ -126,18 +127,23 @@ every start. Version 0.1.0 already saves `started`, so nobody who updates loses 
 `undecided: true`. `Controller::recordings` stays complete, so moving and the limits see them, and only the list for the
 window leaves them out. Keeping clears the mark, deleting removes the files.
 
-The question is a dialog in the window. When the game closes and something is undecided, openclip opens the window with
-`show_window`. `Snapshot` says how many are undecided, their size, and whether the game is open. The dialog shows only
+The question is a dialog in the window. When the game closes and something is undecided, openclip opens the window,
+once nothing else is fullscreen and without taking the keyboard. `Snapshot` says how many are undecided, their size, and whether the game is open. The dialog shows only
 while it is closed, also when the window is opened later.
+
+The same dialog introduces highlights after the first game that left any, so that a player who never chose the feature
+learns what it did. Two dialogs in a row would be one too many. `cs2_shown` is set however it is closed.
 
 ### From kills to saves
 
 A kill covers `[kill - 5 s, kill + 4 s]`. Kills whose ranges overlap are one play. `B` is the clip length the
-recorder runs with (`recording_with`), not the one in the settings. The margin is 5 seconds: a keyframe (1), the half-second
-check, the naming wait in `save_clip` (1), and time for an F8 write that is in the way.
+recorder runs with (`recording_with`), not the one in the settings. The margin `M` is 3 seconds plus a sixtieth of
+`B`, at most 5: a keyframe (1), the half-second check, the naming wait in `save_clip` (1), and time for an F8 write that
+is in the way. That write took 0.6 seconds for a 15-second buffer on the development PC. A larger margin would split
+kills 2 seconds apart into two mostly identical highlights at that setting.
 
-- **Due:** the start of the oldest play `+ B - 5 s`, but never earlier than 4 seconds after its first kill. That is 20
-  seconds after that kill with the default 30 seconds, and 5 seconds after it with 15.
+- **Due:** the start of the oldest play `+ B - M`, but never earlier than 4 seconds after its first kill. That is 21.5
+  seconds after that kill with the default 30 seconds, and 6.75 seconds after it with 15.
 - **At a save**, every play that can't grow any more (9 seconds since its last kill) is cut from that one file.
 - **A play that can still grow** waits for a later save, unless it is the oldest one and therefore due. Then it is
   split: kills whose 4 seconds are complete are cut now, and the others start the next play.
@@ -165,10 +171,14 @@ recordings folder.
 
 ### Threads and locks
 
-- The listener only reads a report, notes the time, checks size and secret, answers, and passes it on in order. Nothing
-  slow runs there, because it would falsify the times of later kills.
+- The listener notes the time of a report and leaves the rest to a thread of its own, so a program that connects and then
+  says nothing holds up nobody. That thread checks size and secret, passes the report on, and only then answers. CS2
+  waits for the answer before it sends the next one, which keeps them in order.
 - The worker takes the reports, applies the rule for the recorder, and saves and cuts when a save is due. The recorder is
   locked only while OBS writes, not while ffmpeg cuts. F8 and F9 therefore wait for at most one write.
+- The worker never waits for the window or the tray. While openclip quits, the main thread waits for the worker, and
+  Tauri's calls to the tray wait for the main thread.
+- If a save fails, only the oldest play is given up. The others are tried again when they are due.
 - Everything that stops the recorder goes through `Controller`. If kills are pending, it saves first and cuts once the
   recorder is released. If the recorder broke by itself, the pending kills are dropped and logged.
 - One lock is held from the save until the last cut, as `making_thumbnail` does for thumbnails. Quitting stops the
@@ -191,13 +201,14 @@ Flatpak and Snap folders on Linux), then `steamapps/libraryfolders.vdf`, then `a
 |---|---|---|
 | `Settings` | `cs2_highlights: Option<bool>` | none |
 | | `cs2_told: bool` | `false` |
+| | `cs2_shown: bool` | `false` |
 | | `highlight_limit_gb: u32`, 0 is no limit | `10` |
 | | `cs2_secret: Option<String>` | none |
 | `Recording` | `undecided: bool` | `false` |
 | `Snapshot` | `games` (false on macOS), `highlight_bytes` with the undecided ones, `undecided` (number and size) | |
 | | `cs2`: off, no report yet, connected, closed, and the last problem in words | |
 
-`change_settings` can't change `cs2_highlights`, `cs2_told` or `cs2_secret`, as it can't change `wayland_token` today. The
+`change_settings` can't change `cs2_highlights`, `cs2_told`, `cs2_shown` or `cs2_secret`, as it can't change `wayland_token` today. The
 switch and the notice have commands of their own, so the setting and the file in CS2's folder always change together.
 
 A smaller limit asks before it deletes. The number comes from `Library::cleanup_plan` through a command, because the
@@ -254,7 +265,7 @@ window's own copy of that rule, `wouldDelete`, can't see undecided highlights.
 - **Not tested in the real game.** CS2 isn't in the Steam libraries on the development PC → the reports of a real match
   are logged before the parts that depend on them are built, and a played match is a condition for the release.
 - **Report format.** Valve's own page describes CS:GO. The fields used here come from two working CS2 integrations
-  → an unexpected report is ignored, and the Games tab keeps saying that there was no report yet.
+  → an unexpected report is ignored, and the Games page keeps saying that there was no report yet.
 - **Many clips.** A 20-kill match can add about 500 MB. Deathmatch can add far more → it is asked about, and the
   separate limit holds the total. A long Deathmatch can lose its own first highlights before the question comes.
 - **Large temporary files.** A save at the 5-minute setting needs about 760 MB free for a moment → it goes to the
@@ -262,7 +273,7 @@ window's own copy of that rule, `wouldDelete`, can't see undecided highlights.
 - **A crash loses pending plays**, up to one buffer length → accepted for fewer writes.
 - **A kill by grenade or fire after the player has died gets no highlight.** CS2 doesn't say when it happened.
 - **Late arrival.** Highlights show up 20 seconds after the kill by default, and almost 5 minutes at the longest
-  setting → the Games tab says so.
+  setting → the Games page says so.
 - **F8 or F9 during a write** waits for it. An F8 clip then ends that much later and loses as much at its beginning, and
   a session starts that much later → the recorder is never locked while ffmpeg runs.
 - **An F8 write of more than about 2 seconds** right before a save is due can cost a highlight its lead-in → the margin

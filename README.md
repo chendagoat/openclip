@@ -31,9 +31,10 @@ you never left the game.
 
 - **Clips** are as long as you like, from 15 seconds to 5 minutes.
 - **Whole matches** work too. <kbd>F9</kbd> records until you press it again, and <kbd>F8</kbd> still saves clips along the way.
-- **Trim** off the running around. Drag the handles and save just the good part, in an instant and just as sharp.
-- **Show your friends.** Copy for Discord makes a version under 19 MB that you can paste straight into the chat.
-- **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones. The ones you star stay.
+- **Counter-Strike 2 saves itself.** openclip notices when you play it, and keeps every kill as a highlight. Turn that off under **Games** if it isn't for you.
+- **Trim** off the running around. Drag the two handles, mute your microphone if you need to, and save just the good part. The picture stays just as sharp.
+- **Show your friends.** One button makes a version that fits Discord's 10 MB, or 25 MB, and you paste it straight into the chat. Another copies the file as it is.
+- **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones. Highlights have a limit of their own, so they never push out your clips. What you star stays.
 
 | Keep just the good part | See what a setting does before you need it |
 |---|---|
@@ -49,7 +50,8 @@ openclip is early. Here's what works right now, and what nobody has tried yet:
   played on it yet.
 - **Linux** passes the same kind of tests on X11. Wayland is untested, and its hotkeys need
   setting up by hand (see [Install](#install)).
-- **Automatic highlights** don't exist yet. They're next, starting with CS2 and League of Legends.
+- **Automatic highlights** are new in 0.2.0, for Counter-Strike 2 on Windows. They've been tested with made-up matches more
+  than with real ones. Linux gets them with its next version, and League of Legends is next.
 
 ## Install
 
@@ -58,7 +60,8 @@ openclip is early. Here's what works right now, and what nobody has tried yet:
 - **Ubuntu 24.04:** `sudo apt install ./openclip-linux-ubuntu.deb`
 - **Other Linux:** make the AppImage executable and run it.
 
-Then turn the recorder on and go play. Nothing is recorded before you do.
+Then turn the recorder on and go play. Nothing is recorded before you do, with one exception: if you play Counter-Strike 2,
+the recorder turns on with the game and off again after it. openclip tells you so the first time, next to the switch for it.
 
 <details>
 <summary><b>Windows or macOS warns me about it</b></summary>
@@ -119,6 +122,10 @@ rest, including everything the installer adds.
 Your clips are yours. There's no account to make and no server for them to go to, and nobody is counting how often
 you play. Twice a day openclip asks GitHub if there's a newer version, without saying anything about you or your
 clips. You can switch that off in Settings.
+
+For highlights, openclip adds one small file to Counter-Strike 2's `cfg` folder, `gamestate_integration_openclip.cfg`. It makes
+the game tell openclip, on your own computer, how many kills you have. That's a feature of the game itself: openclip doesn't
+read its memory or change anything else. The file goes when you turn highlights off or uninstall.
 
 ## Help out
 
