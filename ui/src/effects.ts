@@ -1,6 +1,15 @@
 import type { Moved, Settings, Snapshot } from "./api";
 import { size } from "./format";
 
+/** What to say under the encoder's name if it runs on the processor. */
+export function forProcessor(encoder: string | null): string | undefined {
+  const text =
+    "Your processor does the recording, which games need too. Record lighter, under Picture, takes the least of it.";
+  if (encoder === "obs_x264")
+    return `${text} If your graphics card can record, a newer driver may bring that back.`;
+  if (encoder === "com.apple.videotoolbox.videoencoder.h264") return text;
+}
+
 /** A length in words: "30 seconds", "5 hours 33 minutes". */
 export function spoken(seconds: number): string {
   const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;

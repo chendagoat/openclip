@@ -2,7 +2,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onDestroy, setContext } from "svelte";
   import { api, type Microphone, type Moved, type Settings, type Snapshot } from "./api";
-  import { effects, folderEffect, lighter, movedMessage } from "./effects";
+  import { effects, folderEffect, forProcessor, lighter, movedMessage } from "./effects";
   import { fits } from "./find";
   import { duration, hotkey } from "./format";
   import { highlighted } from "./games";
@@ -131,6 +131,8 @@
     listening = undefined;
     set({ [which]: keys }); // also turns the hotkeys back on
   }
+
+  const note = $derived(forProcessor(snap.status.encoder));
 </script>
 
 <svelte:window {onkeydown} onblur={stopListening} />
@@ -427,13 +429,7 @@
 
 {#if snap.status.encoder}
   <p class="mono muted encoder">Encoder {snap.status.encoder}</p>
-  {#if snap.status.encoder === "obs_x264"}
-    <p class="muted encoder">
-      Your processor does the recording, which games need too. Record lighter, under Picture, takes the
-      least of it. If your graphics card can record, a
-      newer driver may bring that back.
-    </p>
-  {/if}
+  {#if note}<p class="muted encoder">{note}</p>{/if}
 {/if}
 <p class="mono muted encoder">Version {snap.version}</p>
 

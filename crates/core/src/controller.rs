@@ -351,7 +351,7 @@ impl Controller {
         if settings.picture() != Settings::default().picture() {
             return None; // chosen before openclip kept note of that
         }
-        if encoder != Some(PROCESSOR) || settings.started || settings.picture_chosen {
+        if !encoder.is_some_and(is_processor) || settings.started || settings.picture_chosen {
             return None;
         }
         settings.lighten();
@@ -1451,9 +1451,16 @@ const FORGIVEN_AFTER: Duration = Duration::from_secs(600);
 const COPIES_STAY: Duration = Duration::from_secs(24 * 3600);
 const CUTS_TAKE_AT_MOST: Duration = Duration::from_secs(30);
 
-/// Follows the name of a file that highlights are cut from. The library doesn't list ".part" files.
-/// What OBS calls the encoder that runs on the processor.
+/// What OBS calls its encoder that runs on the processor.
 const PROCESSOR: &str = "obs_x264";
+/// Apple's. The ones for a graphics card have a longer name.
+const PROCESSOR_OF_A_MAC: &str = "com.apple.videotoolbox.videoencoder.h264";
+
+fn is_processor(encoder: &str) -> bool {
+    [PROCESSOR, PROCESSOR_OF_A_MAC].contains(&encoder)
+}
+
+/// Follows the name of a file that highlights are cut from. The library doesn't list ".part" files.
 const UNCUT: &str = " uncut.part.mp4";
 
 /// Only for names that nobody but openclip gives: people keep files of their own in this folder.
@@ -1954,6 +1961,12 @@ mod tests {
         };
         let usual = Settings::default().picture();
         assert_eq!(run(Settings::default(), PROCESSOR), (Some(720), 30, 10_000));
+        let mac = "com.apple.videotoolbox.videoencoder.h264";
+        assert_eq!(run(Settings::default(), mac), (Some(720), 30, 10_000));
+        for card in [".ave.avc", ".h264.gva"] {
+            let card = format!("com.apple.videotoolbox.videoencoder{card}");
+            assert_eq!(run(Settings::default(), &card), usual);
+        }
         assert_eq!(run(Settings::default(), "h264_texture_amf"), usual);
         let chosen = Settings { output_height: Some(1080), ..Default::default() };
         assert_eq!(run(chosen.clone(), PROCESSOR), chosen.picture());
