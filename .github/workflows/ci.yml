@@ -1,0 +1,184 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OBS_VERSION: 32.1.0
+  # Finds the OBS downloads through the GitHub API, which limits anonymous callers.
+  GITHUB_TOKEN: ${{ github.token }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    env:
+      LIBOBS_PATH: /usr/local/lib/x86_64-linux-gnu
+      LD_LIBRARY_PATH: /usr/local/lib/x86_64-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+      - name: Install OBS and libraries
+        run: |
+          curl -fsSLO "https://github.com/obsproject/obs-studio/releases/download/$OBS_VERSION/OBS-Studio-$OBS_VERSION-Ubuntu-24.04-x86_64.deb"
+          sudo apt-get update
+          sudo apt-get install -y ./OBS-Studio-*.deb ffmpeg xvfb pulseaudio \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libwayland-dev
+      - name: Window
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run check
+          npm --prefix ui test
+          npm --prefix ui run build
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Record a screen
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          xvfb-run -s "-screen 0 1280x720x24" bash -c '
+            ffplay -loglevel error -f lavfi -i testsrc=s=1280x720:r=30 &
+            sleep 2
+            cargo test -p openclip-engine --test record --locked -- --ignored --nocapture'
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+      # Windows PowerShell, the one every PC has.
+      - name: Build the installer
+        shell: powershell
+        run: ./scripts/build-installer.ps1
+      - name: Install, save a clip, update and uninstall
+        shell: powershell
+        run: ./scripts/try-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with: { name: openclip-setup, path: target/release/bundle/nsis/*-setup.exe, retention-days: 30 }
+      - name: Let the tests find OBS and ffmpeg
+        shell: bash
+        run: |
+          cygpath -w "$PWD/target/release" >> "$GITHUB_PATH"
+          cygpath -w "$PWD/target/installer/tools" >> "$GITHUB_PATH"
+      - run: cargo test --workspace --release --locked
+      - name: Record a screen
+        run: cargo test -p openclip-engine --test record --release --locked -- --ignored --nocapture
+
+  linux-packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb pulseaudio $(scripts/build-linux.sh --packages)
+      - name: Build the packages
+        run: ./scripts/build-linux.sh
+      - name: Install the .deb and save a clip, then do the same with the AppImage
+        env: { APPIMAGE_EXTRACT_AND_RUN: 1 }
+        run: |
+          sudo apt-get install -y ./target/release/bundle/linux/*.deb
+          pulseaudio --start --exit-idle-time=-1
+          dbus-run-session -- xvfb-run -s "-screen 0 1280x720x24" bash -e -c '
+            ffplay -loglevel error -f lavfi -i testsrc=s=1280x720:r=30 &
+            sleep 2
+            ./scripts/try-package.sh /usr/bin/openclip
+            ./scripts/try-package.sh "$(echo "$PWD"/target/release/bundle/linux/*.AppImage)"'
+          sudo apt-get remove -y openclip
+          test ! -e /usr/lib/openclip
+      - uses: actions/upload-artifact@v4
+        with: { name: openclip-linux, path: target/release/bundle/linux/*, retention-days: 30 }
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon and Intel. Each builds for its own kind.
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - run: brew install simde nasm pkgconf
+      - uses: actions/cache/restore@v4
+        id: downloads
+        with:
+          path: target/downloads
+          key: mac-downloads-${{ runner.arch }}-${{ hashFiles('scripts/build-mac.sh') }}
+      - name: Let the tests find the ffmpeg that the build makes
+        run: echo "$PWD/target/mac/openclip.app/Contents/MacOS" >> "$GITHUB_PATH"
+      - name: Build the disk image
+        run: ./scripts/build-mac.sh
+      - uses: actions/cache/save@v4
+        if: steps.downloads.outputs.cache-hit != 'true'
+        with:
+          path: target/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with: { name: 'openclip-mac-${{ runner.arch }}', path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
+      - name: Install the app and save a clip
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/openclip target/release/bundle/dmg/*.dmg
+          ditto /tmp/openclip/openclip.app /Applications/openclip.app
+          hdiutil detach /tmp/openclip
+          ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip
+      - run: cargo test --workspace --release --locked --no-fail-fast
+        env:
+          DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
+
+  # When main gets a version in Cargo.toml that isn't out yet, this prepares its release with every
+  # installer. It stays a draft until someone publishes it on GitHub, and only then does openclip
+  # tell people about it.
+  release:
+    # The Mac app joins once its own tests pass. Windows and Linux don't wait for a fix there.
+    if: >-
+      always() && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
+      needs.windows.result == 'success' && needs.linux-packages.result == 'success'
+    needs: [linux, windows, linux-packages, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: installers, merge-multiple: true, pattern: 'openclip-[sl]*' }
+      - uses: actions/download-artifact@v4
+        if: needs.macos.result == 'success'
+        with: { path: installers, merge-multiple: true, pattern: 'openclip-mac-*' }
+      # The same names every time, so the download buttons in the README always get the latest version.
+      - run: |
+          cd installers
+          mv openclip_*_x64-setup.exe openclip-windows-x64-setup.exe
+          mv openclip_*_amd64.deb openclip-linux-ubuntu.deb
+          mv openclip_*_x86_64.AppImage openclip-linux.AppImage
+          if ls *.dmg; then
+            mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg
+            mv openclip_*_x86_64.dmg openclip-mac-intel.dmg
+          fi
+      - name: Draft the release, unless this version is out already
+        run: |
+          tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          case $(gh release view "$tag" --json isDraft --jq .isDraft || true) in
+            false) echo "$tag is out. Raise the version in Cargo.toml for a new one."; exit 0 ;;
+            true) gh release delete "$tag" --yes ;;
+          esac
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "openclip ${tag#v}" --generate-notes installers/*

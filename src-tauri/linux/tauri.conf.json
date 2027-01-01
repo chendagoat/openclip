@@ -1,0 +1,22 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "category": "Video",
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true,
+        "files": {
+          "/usr/bin/ffmpeg": "/usr/bin/ffmpeg",
+          "/usr/bin/obs-ffmpeg-mux": "../target/linux/appimage/bin/obs-ffmpeg-mux",
+          "/usr/bin/obs-nvenc-test": "../target/linux/appimage/bin/obs-nvenc-test",
+          "/usr/lib/libobs-opengl.so.30": "../target/linux/obs/usr/local/lib/x86_64-linux-gnu/libobs-opengl.so.30",
+          "/usr/lib/libobs-opengl.so": "../target/linux/obs/usr/local/lib/x86_64-linux-gnu/libobs-opengl.so.30",
+          "/usr/lib/x86_64-linux-gnu/obs-plugins": "../target/linux/appimage/lib/x86_64-linux-gnu/obs-plugins",
+          "/usr/share/obs": "../target/linux/appimage/share/obs",
+          "/usr/share/doc/openclip/third-party.txt": "linux/third-party.txt"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,231 @@
+:root {
+  --ground: #181715;
+  --surface: #201f1d;
+  --raised: #292725;
+  --pressed: #1c1b19;
+  --text: #edeae4;
+  --muted: #9e9a93;
+  --hairline: rgba(255, 255, 255, 0.06);
+  --hairline-warm: rgba(229, 169, 60, 0.34);
+  --amber: #e5a93c;
+  --amber-lit: #edb751;
+  --amber-tint: rgba(229, 169, 60, 0.12);
+  --on-amber: #241a08;
+  --shade: 0 1px 2px rgba(12, 10, 7, 0.2), 0 12px 32px -12px rgba(12, 10, 7, 0.45);
+
+  --sans: "Plus Jakarta Sans Variable", system-ui, sans-serif;
+  --serif: "Newsreader Variable", Georgia, serif;
+  --mono: "JetBrains Mono Variable", ui-monospace, monospace;
+
+  --settle: cubic-bezier(0.22, 1, 0.36, 1);
+
+  color-scheme: dark;
+  accent-color: var(--amber);
+  font: 14px/1.6 var(--sans);
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--ground);
+  color: var(--text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+h1,
+h2 {
+  font-family: var(--serif);
+  font-weight: 450;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+::selection {
+  background: rgba(229, 169, 60, 0.3);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3734 transparent;
+}
+
+/* Every control shares one focus ring. It warms up instead of snapping on. */
+button,
+input,
+label {
+  outline: 2px solid transparent;
+  outline-offset: 5px;
+}
+:focus-visible,
+label:has(input:focus-visible) {
+  outline-color: var(--amber);
+  outline-offset: 2px;
+  transition:
+    outline-color 250ms var(--settle),
+    outline-offset 250ms var(--settle);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 16px;
+  background: var(--raised);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    background-color 200ms var(--settle),
+    border-color 250ms var(--settle),
+    color 200ms var(--settle),
+    opacity 200ms var(--settle),
+    transform 200ms var(--settle),
+    outline-color 250ms var(--settle),
+    outline-offset 250ms var(--settle);
+}
+.button:hover:not(:disabled) {
+  background: #312e2b;
+  border-color: var(--hairline-warm);
+  transform: translateY(-1px);
+}
+.button:active:not(:disabled) {
+  background: var(--pressed);
+  transform: scale(0.98);
+  transition-duration: 60ms;
+}
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.button.main {
+  background: var(--amber);
+  border-color: transparent;
+  color: var(--on-amber);
+  font-weight: 650;
+}
+.button.main:disabled {
+  background: var(--raised);
+  border-color: var(--hairline);
+  color: var(--muted);
+  opacity: 1;
+}
+.button.main:hover:not(:disabled) {
+  background: var(--amber-lit);
+}
+.button.main:active:not(:disabled) {
+  background: #d49a30;
+}
+.button.quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.button.quiet:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "calt" 0;
+}
+.muted {
+  color: var(--muted);
+}
+
+/* Text you can change in place. The dotted line says so before the pointer gets there. */
+.editable {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background-image: linear-gradient(to right, rgba(255, 236, 204, 0.26) 50%, transparent 50%);
+  background-origin: content-box;
+  background-position: left bottom;
+  background-repeat: repeat-x;
+  background-size: 4px 1px;
+  text-overflow: ellipsis;
+  user-select: text;
+  transition:
+    background-color 250ms var(--settle),
+    border-color 250ms var(--settle),
+    box-shadow 250ms var(--settle),
+    color 250ms var(--settle);
+}
+.editable:hover {
+  background-color: var(--raised);
+  border-color: var(--hairline);
+}
+.editable:focus {
+  background-color: var(--pressed);
+  background-image: none;
+  border-color: var(--hairline-warm);
+  box-shadow: 0 0 0 4px rgba(229, 169, 60, 0.07);
+  outline-color: transparent;
+}
+
+/* Warm light that follows the pointer across a surface. */
+.lit {
+  position: relative;
+}
+.lit::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    220px circle at var(--x, 50%) var(--y, 0),
+    rgba(237, 208, 150, 0.1),
+    transparent 75%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 250ms var(--settle);
+}
+.lit:hover::after {
+  opacity: 1;
+}
+
+@keyframes settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.settle {
+  animation: settle-in 480ms var(--settle) backwards;
+  animation-delay: calc(var(--i, 0) * 50ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+  .button:hover:not(:disabled),
+  .button:active:not(:disabled) {
+    transform: none;
+  }
+}

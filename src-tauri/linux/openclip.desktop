@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=openclip
+Comment=Save the last moments of your game
+Exec=openclip
+Icon=openclip
+Categories=AudioVideo;Recorder;
+Keywords=clip;replay;record;game;
+StartupWMClass=openclip
+Actions=save-clip;toggle-session;
+
+[Desktop Action save-clip]
+Name=Save clip
+Exec=openclip --save-clip
+
+[Desktop Action toggle-session]
+Name=Start or stop a session
+Exec=openclip --toggle-session

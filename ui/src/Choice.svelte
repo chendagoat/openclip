@@ -1,0 +1,72 @@
+<script lang="ts" generics="T extends string | number | null">
+  interface Props {
+    label: string;
+    value: T;
+    options: [T, string][];
+    /** How to write a value set by hand that isn't one of the options. */
+    other?: (value: T) => string;
+    onchange: (value: T) => void;
+  }
+  let { label, value, options, other = String, onchange }: Props = $props();
+  const id = $props.id();
+  const all = $derived<[T, string][]>(
+    options.some(([v]) => v === value) ? options : [...options, [value, other(value)]],
+  );
+</script>
+
+<div role="radiogroup" aria-label={label}>
+  {#each all as [option, text]}
+    <label>
+      <input
+        type="radio"
+        name={id}
+        checked={option === value}
+        onchange={() => onchange(option)}
+      />
+      {text}
+    </label>
+  {/each}
+</div>
+
+<style>
+  div {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    background: var(--pressed);
+    border: 1px solid var(--hairline);
+    border-radius: 11px;
+  }
+  label {
+    position: relative;
+    padding: 4px 12px;
+    border-radius: 8px;
+    color: var(--muted);
+    font: 500 12px/1.8 var(--mono);
+    font-feature-settings: "calt" 0;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 250ms var(--settle),
+      color 200ms var(--settle),
+      transform 200ms var(--settle),
+      outline-color 250ms var(--settle),
+      outline-offset 250ms var(--settle);
+  }
+  label:hover {
+    color: var(--text);
+  }
+  label:active {
+    transform: scale(0.98);
+  }
+  label:has(:checked) {
+    background: var(--amber-tint);
+    color: var(--amber);
+  }
+  input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+</style>

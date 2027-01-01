@@ -1,0 +1,110 @@
+//! Records the real screen, so it needs a display and OBS's libraries.
+//! Run with `cargo test -p openclip-engine -- --ignored`.
+
+use openclip_core::{
+    controller::Recorder,
+    media::Ffmpeg,
+    settings::{CaptureMode, Settings},
+};
+use openclip_engine::{Error, ObsRecorder, RecorderConfig};
+use std::{path::Path, process::Command, thread::sleep, time::Duration};
+
+/// The brightest pixel of a frame one second in, 0 to 255.
+fn brightest(path: &Path) -> u8 {
+    let out = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-ss", "1", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out.stdout.into_iter().max().expect("a frame")
+}
+
+/// Plays the whole file, because a garbled one can still have the right length and first frame.
+fn assert_intact(path: &Path) {
+    let out = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-f", "null", "-"])
+        .output()
+        .unwrap();
+    assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Without this, Windows gives OBS a black screen. The app's window library does it for the app.
+#[cfg(windows)]
+fn see_real_pixels() {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+    }
+    const PER_MONITOR_AWARE_V2: isize = -4;
+    // SAFETY: a documented call that takes one of Windows' own constants.
+    assert_ne!(unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) }, 0);
+}
+
+// One test, because OBS can only run once per process.
+#[test]
+#[ignore = "needs a display and OBS"]
+fn records_clips_and_sessions() {
+    env_logger::init();
+    #[cfg(windows)]
+    see_real_pixels();
+    let dir = tempfile::tempdir().unwrap();
+    let config = |settings| RecorderConfig {
+        settings,
+        recordings_dir: dir.path().join("Mes vidéos"),
+        plugin_config_dir: dir.path().join("plugins"),
+    };
+    let settings = Settings {
+        buffer_seconds: 5,
+        fps: 30,
+        bitrate_kbps: 4_000,
+        capture: CaptureMode::Screen,
+        ..Default::default()
+    };
+    let mut rec = ObsRecorder::new(config(settings.clone())).unwrap();
+    let ff = Ffmpeg::find().unwrap();
+
+    assert!(matches!(rec.save_clip(), Err(Error::NotRunning)));
+    assert!(matches!(rec.start_session(), Err(Error::NotRunning)));
+
+    rec.start().unwrap();
+    println!("encoder: {:?}", rec.encoder());
+    rec.start_session().unwrap();
+    assert!(matches!(rec.start_session(), Err(Error::SessionRunning)));
+    sleep(Duration::from_secs(9));
+    assert!(rec.is_healthy());
+
+    // A clip saved while a session records is about as long as the buffer, not the session.
+    let clip = rec.save_clip().unwrap();
+    let ms = ff.duration_ms(&clip).unwrap();
+    assert!((4_000..=7_500).contains(&ms), "clip is {ms} ms");
+    assert!(brightest(&clip) > 100, "clip is black");
+
+    let session = rec.stop_session().unwrap();
+    let ms = ff.duration_ms(&session).unwrap();
+    assert!((8_000..=12_000).contains(&ms), "session is {ms} ms");
+    assert!(brightest(&session) > 100, "session is black");
+    assert_intact(&session);
+    println!("microphones: {:?}", rec.microphones().unwrap());
+    assert_intact(&clip);
+
+    assert!(rec.is_healthy());
+
+    // The buffer keeps going after a session, and new settings apply after a restart.
+    sleep(Duration::from_secs(1));
+    let second = rec.save_clip().unwrap();
+    assert_ne!(second, clip);
+    assert_intact(&second);
+    rec.stop().unwrap();
+    assert!(!rec.is_running());
+    let changed = config(Settings { fps: 60, output_height: Some(360), ..settings });
+    rec.configure(&changed.settings, &changed.recordings_dir);
+    rec.start().unwrap();
+    rec.start_session().unwrap();
+    sleep(Duration::from_secs(3));
+    let session = rec.stop().unwrap().expect("stopping also ends the session");
+    assert!(ff.duration_ms(&session).unwrap() > 1_500);
+}
