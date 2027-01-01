@@ -25,6 +25,8 @@ pub enum Error {
     Ffmpeg(String),
     #[error("that's too long to fit; cut it shorter first")]
     TooLong,
+    #[error("nothing could be written to the recordings folder; is the drive full?")]
+    Empty,
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]

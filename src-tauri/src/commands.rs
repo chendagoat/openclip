@@ -44,9 +44,12 @@ pub struct Snapshot {
 pub fn snapshot(state: State<AppState>) -> Snapshot {
     let c = &state.controller;
     let recordings = c.recordings();
+    let status = c.status();
+    let mut problems = state.problems.lock().unwrap().clone();
+    problems.engine = problems.engine.or_else(|| status.problem.clone());
     Snapshot {
-        status: c.status(),
-        problems: state.problems.lock().unwrap().clone(),
+        status,
+        problems,
         settings: c.settings(),
         recordings_dir: c.recordings_dir(),
         total_bytes: recordings.iter().map(|r| r.size_bytes).sum(),
@@ -82,11 +85,18 @@ fn act(app: &AppHandle, action: Action) -> Reply<()> {
 }
 
 #[tauri::command(async)]
-pub fn update_settings(app: AppHandle, settings: Settings) -> Reply<()> {
-    let result = app.state::<AppState>().controller.update_settings(settings);
+pub fn change_settings(
+    app: AppHandle,
+    changes: serde_json::Map<String, serde_json::Value>,
+) -> Reply<()> {
+    let state = app.state::<AppState>();
+    let result = state.controller.change_settings(changes);
+    if result.is_ok() && state.controller.status().buffering {
+        state.problems.lock().unwrap().engine = None;
+    }
     hotkeys::register(&app);
     app::changed(&app);
-    result.map(drop).map_err(|e| e.to_string())
+    result.map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -122,11 +132,13 @@ pub struct DiscordCopy {
 pub fn copy_for_discord(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> Reply<DiscordCopy> {
     let state = app.state::<AppState>();
     let cancel = Arc::new(Cancel::default());
-    if state.moving.lock().unwrap().is_some() {
-        return Err("your videos are still being moved".into());
-    }
     {
+        // Both stay locked, so a move can't begin in between.
+        let moving = state.moving.lock().unwrap();
         let mut running = state.shrinking.lock().unwrap();
+        if moving.is_some() {
+            return Err("your videos are still being moved".into());
+        }
         if running.is_some() {
             return Err("another copy is still being made".into());
         }
@@ -136,6 +148,12 @@ pub fn copy_for_discord(app: AppHandle, id: u64, start_ms: u64, end_ms: u64) -> 
         let _ = app.emit("shrinking", done);
     });
     *state.shrinking.lock().unwrap() = None;
+    let copied = offer_copy(&state, result);
+    app::finish_closing(&app);
+    copied
+}
+
+fn offer_copy(state: &AppState, result: openclip_core::Result<PathBuf>) -> Reply<DiscordCopy> {
     let path = result.map_err(|e| {
         log::warn!("no copy for Discord: {e}");
         e.to_string()
@@ -196,11 +214,11 @@ pub fn microphones(state: State<AppState>) -> Reply<Vec<Microphone>> {
 pub fn move_recordings(app: AppHandle, folder: PathBuf) -> Reply<Moved> {
     let state = app.state::<AppState>();
     let cancel = Arc::new(Cancel::default());
-    if state.shrinking.lock().unwrap().is_some() {
-        return Err("a copy for Discord is still being made".into());
-    }
     {
         let mut moving = state.moving.lock().unwrap();
+        if state.shrinking.lock().unwrap().is_some() {
+            return Err("a copy for Discord is still being made".into());
+        }
         if moving.is_some() {
             return Err("your videos are already being moved".into());
         }
@@ -208,6 +226,9 @@ pub fn move_recordings(app: AppHandle, folder: PathBuf) -> Reply<Moved> {
     }
     app::changed(&app);
     let result = state.controller.move_recordings(&folder, &cancel, |done| {
+        if done == 0.0 {
+            app::changed(&app); // the recordings folder is the new one from here on
+        }
         // Whole percents are all anyone can see.
         let moved_on = match &mut *state.moving.lock().unwrap() {
             Some(m) if done - m.done >= 0.01 || done >= 1.0 => {

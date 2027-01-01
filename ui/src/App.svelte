@@ -67,8 +67,11 @@
     main?.scrollTo(0, 0);
   }
 
+  let asked = 0;
   async function refresh() {
-    snap = await api.snapshot();
+    const mine = ++asked;
+    const next = await api.snapshot();
+    if (mine === asked || !snap) snap = next; // a slow answer must not replace a newer one
   }
 
   function say(next: NonNullable<typeof toast>) {
@@ -93,7 +96,7 @@
     await refresh();
     if (!snap || snap.settings.toured) return;
     touring = true;
-    attempt(() => api.updateSettings({ ...$state.snapshot(snap!.settings), toured: true }));
+    attempt(() => api.changeSettings({ toured: true }));
   }
 
   async function copyForDiscord(id: number, start: number, end: number) {
@@ -166,6 +169,13 @@
       listen<number>("moving", ({ payload: done }) => {
         if (snap?.moving != null) snap.moving = done;
       }),
+      listen<boolean>("restarted", ({ payload: kept }) =>
+        say({
+          text: "Recording stopped by itself",
+          note: `It's back on now.${kept ? " Your session up to then is saved." : ""}`,
+          bad: true,
+        }),
+      ),
       listen<string>("failed", (e) =>
         say({ text: "That didn't work", note: e.payload, bad: true }),
       ),
@@ -228,6 +238,13 @@
           {#each snap.problems.hotkeys as keys, i}{i ? " and " : ""}<Keys {keys} />{/each}
           <strong>{snap.problems.hotkeys.length > 1 ? "are" : "is"} taken.</strong>
           Another program got there first. Pick a different key in Settings.
+        </div>
+      {/if}
+      {#if snap.problems.same_hotkeys}
+        <div class="notice settle">
+          <Keys keys={snap.settings.clip_hotkey} />
+          <strong>is set for clips and for sessions.</strong>
+          It only saves clips now. Pick a different key for sessions in Settings.
         </div>
       {/if}
       {#if !snap.has_ffmpeg}

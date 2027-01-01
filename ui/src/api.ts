@@ -46,7 +46,7 @@ export interface Snapshot {
     encoder: string | null;
     restart_needed: boolean;
   };
-  problems: { engine: string | null; hotkeys: string[] };
+  problems: { engine: string | null; hotkeys: string[]; same_hotkeys: boolean };
   settings: Settings;
   recordings: Recording[];
   recordings_dir: string;
@@ -80,7 +80,8 @@ export const api = {
   saveClip: () => invoke("save_clip"),
   toggleSession: () => invoke("toggle_session"),
   toggleRecorder: () => invoke("toggle_recorder"),
-  updateSettings: (settings: Settings) => invoke("update_settings", { settings }),
+  /** Changes only what is given, so it can't undo a change the window hasn't heard of yet. */
+  changeSettings: (changes: Partial<Settings>) => invoke("change_settings", { changes }),
   rename: (id: number, title: string) => invoke("rename", { id, title }),
   setFavorite: (id: number, favorite: boolean) => invoke("set_favorite", { id, favorite }),
   remove: (id: number) => invoke("delete", { id }),

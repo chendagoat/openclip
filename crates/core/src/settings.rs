@@ -82,6 +82,15 @@ impl Settings {
         store::save(path, self)
     }
 
+    /// These settings with only the fields in `changes` replaced.
+    pub fn with(&self, changes: serde_json::Map<String, serde_json::Value>) -> Result<Self> {
+        let mut all = serde_json::to_value(self)?;
+        if let Some(all) = all.as_object_mut() {
+            all.extend(changes);
+        }
+        Ok(serde_json::from_value(all)?)
+    }
+
     /// Pulls every value into the range the recorder can work with.
     pub fn sanitized(mut self) -> Self {
         self.buffer_seconds = self.buffer_seconds.clamp(5, 600);

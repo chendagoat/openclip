@@ -17,10 +17,12 @@ pub fn register(app: &AppHandle) {
     let state = app.state::<AppState>();
     let settings = state.controller.settings();
     let mut problems = Vec::new();
+    let same = !settings.clip_hotkey.is_empty()
+        && settings.clip_hotkey.eq_ignore_ascii_case(&settings.session_hotkey);
     for (keys, action) in
         [(settings.clip_hotkey, Action::SaveClip), (settings.session_hotkey, Action::ToggleSession)]
     {
-        if keys.is_empty() {
+        if keys.is_empty() || (same && action == Action::ToggleSession) {
             continue;
         }
         let result = app.global_shortcut().on_shortcut(keys.as_str(), move |app, _, event| {
@@ -33,7 +35,9 @@ pub fn register(app: &AppHandle) {
             problems.push(keys);
         }
     }
-    state.problems.lock().unwrap().hotkeys = problems;
+    let mut shown = state.problems.lock().unwrap();
+    shown.hotkeys = problems;
+    shown.same_hotkeys = same;
 }
 
 pub fn unregister(app: &AppHandle) {

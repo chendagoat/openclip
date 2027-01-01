@@ -75,6 +75,7 @@ fn records_clips_and_sessions() {
     rec.start_session().unwrap();
     assert!(matches!(rec.start_session(), Err(Error::SessionRunning)));
     sleep(Duration::from_secs(9));
+    assert!(rec.is_healthy());
 
     // A clip saved while a session records is about as long as the buffer, not the session.
     let clip = rec.save_clip().unwrap();
@@ -89,6 +90,8 @@ fn records_clips_and_sessions() {
     assert_intact(&session);
     println!("microphones: {:?}", rec.microphones().unwrap());
     assert_intact(&clip);
+
+    assert!(rec.is_healthy());
 
     // The buffer keeps going after a session, and new settings apply after a restart.
     sleep(Duration::from_secs(1));

@@ -163,14 +163,28 @@ impl ObsRecorder {
         Err(Error::NoEncoder(failures.join("; ")))
     }
 
-    /// Stops everything. Returns the session's file if one was recording.
+    /// Stops everything, even if part of it fails. Returns the session's file if one was recording.
     pub fn stop(&mut self) -> Result<Option<PathBuf>> {
-        let session = if self.is_session_running() { Some(self.stop_session()?) } else { None };
+        let session = self.is_session_running().then(|| self.stop_session());
+        let mut stopped = Ok(());
         if self.running.take().is_some() {
-            self.replay.stop()?;
+            stopped = stop_output(&self.replay);
             self.rest();
         }
+        let session = session.transpose()?;
+        // The session is safe by now, and that matters more than how the rest went.
+        if let Err(e) = stopped {
+            log::warn!("the recorder did not stop cleanly: {e}");
+        }
         Ok(session)
+    }
+
+    /// Whether everything that should be recording still is. OBS ends an output by itself when its
+    /// encoder breaks or the drive is full.
+    pub fn is_healthy(&self) -> bool {
+        let Some(running) = &self.running else { return true };
+        self.replay.is_active().unwrap_or(false)
+            && (running.session.is_none() || self.session.is_active().unwrap_or(false))
     }
 
     /// Lets go of the screen and the microphone. OBS can't stop drawing altogether, so it draws
@@ -219,7 +233,7 @@ impl ObsRecorder {
     pub fn stop_session(&mut self) -> Result<PathBuf> {
         let running = self.running.as_mut().ok_or(Error::NotRunning)?;
         let path = running.session.take().ok_or(Error::NoSession)?;
-        self.session.stop()?;
+        stop_output(&self.session)?;
         Ok(path)
     }
 
@@ -375,6 +389,16 @@ impl Drop for ObsRecorder {
     }
 }
 
+/// Stops it the hard way if it doesn't end in time, so it never goes on unseen.
+fn stop_output(output: &impl ObsOutputTrait) -> Result<()> {
+    output.stop().inspect_err(|_| {
+        if let Err(e) = output.force_stop() {
+            log::error!("an output could not be stopped: {e}");
+        }
+    })?;
+    Ok(())
+}
+
 fn obs_path(path: &Path) -> ObsPath {
     ObsPath::new(&path.to_string_lossy())
 }
@@ -496,6 +520,9 @@ impl Recorder for ObsRecorder {
     }
     fn stop_session(&mut self) -> RecorderResult<PathBuf> {
         Ok(ObsRecorder::stop_session(self)?)
+    }
+    fn is_healthy(&self) -> bool {
+        ObsRecorder::is_healthy(self)
     }
     fn encoder(&self) -> Option<String> {
         ObsRecorder::encoder(self).map(str::to_owned)

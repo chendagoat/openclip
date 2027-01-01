@@ -145,7 +145,7 @@ mod tests {
     fn serves_known_recordings_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         // Known to the library through its index, the way a relaunch finds it.
-        let video = dir.path().join("a.mp4");
+        let video = dir.path().join("Clip 2026-01-01 00-00-00.mp4");
         std::fs::write(&video, b"0123456789").unwrap();
         let index = serde_json::json!({"next_id": 8, "recordings": [{
             "id": 7, "path": video, "title": "a", "kind": "clip",

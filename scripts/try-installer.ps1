@@ -135,12 +135,15 @@ Write-Host "`n== Update while it runs"
 # The worst place to keep a clip, and the test of a careful uninstaller.
 Copy-Item $clip "$app\my own clip.mp4"
 $before = Kept
+$dropped = "$app\lua51.dll", "$app\data\obs-plugins\win-capture\graphics-hook64.pdb"
+Set-Content $dropped 'from a version that still had this file'
 Set-Content "$app\third-party.txt" 'an old version of this file'
 Set-ItemProperty $registry DisplayVersion '0.0.1'
 RunAndWait $setup '/S'
 Check 'the old openclip was closed' (-not (Get-Process openclip -ErrorAction SilentlyContinue))
 Check 'its files are the new ones' ((Get-Item "$app\third-party.txt").Length -gt 100)
 Check 'the version is the new one' ((Get-ItemProperty $registry).DisplayVersion -eq $entry.DisplayVersion)
+Check 'files that openclip no longer has are gone' (-not (Test-Path $dropped | Where-Object { $_ }))
 Same 'clips, settings and library are the same after the update' $before
 Start-Process $startMenu
 WaitFor 'the updated openclip opens' { Window }

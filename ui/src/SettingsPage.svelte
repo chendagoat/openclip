@@ -26,8 +26,7 @@
     smallerLimit === undefined ? [] : wouldDelete(snap.recordings, smallerLimit),
   );
 
-  const set = (change: Partial<Settings>) =>
-    attempt(() => api.updateSettings({ ...$state.snapshot(s), ...change }));
+  const set = (change: Partial<Settings>) => attempt(() => api.changeSettings(change));
 
   let choosing = $state(false);
   async function askFolder(title: string) {
@@ -121,6 +120,12 @@
     const keys = hotkey(e);
     if (!keys) return;
     const which = listening;
+    const other = which === "clip_hotkey" ? "session_hotkey" : "clip_hotkey";
+    if (keys === s[other]) {
+      const does = other === "clip_hotkey" ? "saves clips" : "records sessions";
+      say({ text: "That key is in use", note: `It already ${does}. Press a different one.`, bad: true });
+      return; // still listening
+    }
     listening = undefined;
     set({ [which]: keys }); // also turns the hotkeys back on
   }
@@ -140,7 +145,7 @@
 
 <h1 class="settle">Settings</h1>
 {#if snap.status.restart_needed}
-  <p class="later settle">Your changes start once this session ends and the recorder restarts.</p>
+  <p class="later settle">Your changes start once this session ends.</p>
 {/if}
 
 <section class="settle" style:--i={1}>

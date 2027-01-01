@@ -13,7 +13,8 @@ use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+    time::{Duration, Instant},
 };
 
 pub type RecorderResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -28,6 +29,9 @@ pub trait Recorder: Send {
     fn save_clip(&mut self) -> RecorderResult<PathBuf>;
     fn start_session(&mut self) -> RecorderResult<()>;
     fn stop_session(&mut self) -> RecorderResult<PathBuf>;
+    /// False if recording ended without being asked to, as when the graphics driver restarts or
+    /// the drive is full.
+    fn is_healthy(&self) -> bool;
     fn encoder(&self) -> Option<String>;
     fn wayland_token(&self) -> Option<String>;
     /// The microphones that are plugged in now, without the system's default.
@@ -56,6 +60,17 @@ pub struct Status {
     pub encoder: Option<String>,
     /// The settings on screen differ from the ones being recorded with.
     pub restart_needed: bool,
+    /// Why the recorder is off, if nobody turned it off.
+    pub problem: Option<String>,
+}
+
+/// What [`Controller::check_recorder`] found and did.
+#[derive(Debug)]
+pub struct Recovery {
+    /// The session that was cut short, if one was.
+    pub session: Option<Recording>,
+    /// Whether the recorder runs again.
+    pub running: bool,
 }
 
 pub struct Controller {
@@ -67,6 +82,9 @@ pub struct Controller {
     status: Mutex<Status>,
     settings: Mutex<Settings>,
     library: Mutex<Library>,
+    /// The settings the recorder was last started with.
+    recording_with: Mutex<Settings>,
+    last_recovery: Mutex<Option<Instant>>,
     /// Thumbnails are made one at a time, so opening a long library doesn't take over the computer.
     making_thumbnail: Mutex<()>,
 }
@@ -80,16 +98,15 @@ impl Controller {
             ffmpeg: Ffmpeg::find().ok(),
             recorder: Mutex::new(None),
             status: Mutex::default(),
+            recording_with: Mutex::new(settings.clone()),
+            last_recovery: Mutex::default(),
             settings: Mutex::new(settings),
             library: Mutex::new(Library::open(&data_dir.join("library.json"))?),
             making_thumbnail: Mutex::default(),
         };
-        if let Some(ff) = &this.ffmpeg {
-            let dir = this.recordings_dir();
-            if let Err(e) = lock(&this.library).import(&dir, |p| ff.duration_ms(p).ok()) {
-                log::warn!("could not look for recordings in {}: {e}", dir.display());
-            }
-        }
+        lock(&this.library).forget_foreign()?;
+        this.drop_old_thumbnails();
+        this.find_recordings();
         // A move that was cut off leaves the originals where they were, and part of a copy here.
         let dir = this.recordings_dir();
         for r in this.outside(&dir) {
@@ -128,18 +145,7 @@ impl Controller {
     }
 
     pub fn start(&self) -> Result<()> {
-        self.with_recorder(|r| {
-            r.configure(&self.settings(), &self.recordings_dir());
-            r.start().map_err(Error::Recorder)?;
-            let mut status = lock(&self.status);
-            if !status.buffering {
-                status.buffering_since_ms = Some(now_ms());
-            }
-            status.buffering = true;
-            status.restart_needed = false;
-            status.encoder = r.encoder();
-            Ok(())
-        })?;
+        self.with_recorder(|r| self.launch(r))?;
         let mut settings = lock(&self.settings);
         if !settings.started {
             settings.started = true;
@@ -148,15 +154,107 @@ impl Controller {
         Ok(())
     }
 
+    fn launch(&self, r: &mut Box<dyn Recorder>) -> Result<()> {
+        if lock(&self.status).buffering {
+            return Ok(());
+        }
+        let settings = self.settings();
+        r.configure(&settings, &self.recordings_dir());
+        r.start().map_err(Error::Recorder)?;
+        *lock(&self.recording_with) = settings;
+        *lock(&self.status) = Status {
+            ready: true,
+            buffering: true,
+            buffering_since_ms: Some(now_ms()),
+            encoder: r.encoder(),
+            ..Default::default()
+        };
+        Ok(())
+    }
+
+    /// Returns the session's file if stopping ended one. Whatever happens, the recorder is off.
+    fn halt(&self, r: &mut Box<dyn Recorder>) -> Result<Option<PathBuf>> {
+        self.remember_wayland_token(r.as_ref());
+        let result = r.stop().map_err(Error::Recorder);
+        *lock(&self.status) = Status { ready: true, ..Default::default() };
+        result
+    }
+
     /// Stops recording. A running session is kept and returned.
     pub fn stop(&self) -> Result<Option<Recording>> {
-        let session = self.with_recorder(|r| {
-            self.remember_wayland_token(r.as_ref());
-            let result = r.stop().map_err(Error::Recorder);
-            *lock(&self.status) = Status { ready: true, ..Default::default() };
-            result
-        })?;
-        session.map(|path| self.keep(&path, Kind::Session)).transpose()
+        match self.with_recorder(|r| self.halt(r)) {
+            Ok(session) => session.map(|path| self.keep(&path, Kind::Session)).transpose(),
+            Err(e) => {
+                self.find_recordings(); // what there is of the session
+                Err(e)
+            }
+        }
+    }
+
+    /// Restarts the recorder if it records with other settings than the current ones. A session
+    /// carries on first.
+    fn apply_settings(&self) -> Result<()> {
+        if !self.status().buffering {
+            return Ok(()); // the next start uses them, and so does one that is still going on
+        }
+        self.with_recorder(|r| {
+            let changed = records_differently(&lock(&self.recording_with), &self.settings());
+            {
+                let mut status = lock(&self.status);
+                status.restart_needed = changed && status.buffering && status.session;
+                if !changed || !status.buffering || status.session {
+                    return Ok(());
+                }
+            }
+            if let Err(e) = self.halt(r) {
+                log::warn!("while restarting the recorder: {e}");
+            }
+            self.launch(r).inspect_err(|e| lock(&self.status).problem = Some(e.to_string()))
+        })
+    }
+
+    /// Notices a recorder that ended by itself and starts it again. Returns `None` if all is well.
+    /// To be called every few seconds.
+    pub fn check_recorder(&self) -> Option<Recovery> {
+        if !self.status().buffering {
+            return None;
+        }
+        // Busy means that someone is using it, and they will hear of any trouble.
+        let mut recorder = match self.recorder.try_lock() {
+            Ok(recorder) => recorder,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        let r = recorder.as_mut()?;
+        if !self.status().buffering || r.is_healthy() {
+            return None;
+        }
+        log::warn!("recording ended by itself");
+        let had_session = self.status().session;
+        let session = self.halt(r).unwrap_or_else(|e| {
+            log::warn!("while cleaning up: {e}");
+            None
+        });
+        // Once more and no further: something that keeps breaking needs a person.
+        let again = lock(&self.last_recovery).replace(Instant::now());
+        let result = if again.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            Err("Recording keeps ending by itself. A full drive or the graphics driver can cause that.".to_owned())
+        } else {
+            self.launch(r).map_err(|e| e.to_string())
+        };
+        drop(recorder);
+        let running = result.is_ok();
+        lock(&self.status).problem = result.err();
+        let session = match session {
+            Some(path) => self.keep(&path, Kind::Session).ok(),
+            None => {
+                if had_session {
+                    self.find_recordings();
+                }
+                None
+            }
+        };
+        Some(Recovery { session, running })
     }
 
     pub fn save_clip(&self) -> Result<Recording> {
@@ -176,38 +274,63 @@ impl Controller {
             let running = self.status().session;
             let result =
                 if running { r.stop_session().map(Some) } else { r.start_session().map(|()| None) };
-            let ended = result.map_err(Error::Recorder)?;
             let mut status = lock(&self.status);
-            status.session = !running;
-            status.session_since_ms = (!running).then(now_ms);
-            Ok(ended)
-        })?;
-        ended.map(|path| self.keep(&path, Kind::Session)).transpose()
+            // Also when ending it went wrong, or it could never be ended.
+            status.session = !running && result.is_ok();
+            status.session_since_ms = status.session.then(now_ms);
+            result.map_err(Error::Recorder)
+        });
+        let result = match ended {
+            Ok(path) => path.map(|path| self.keep(&path, Kind::Session)).transpose(),
+            Err(e) => {
+                self.find_recordings(); // what there is of the session
+                Err(e)
+            }
+        };
+        // Settings that were changed during the session have waited for this.
+        if let Err(e) = self.apply_settings() {
+            log::warn!("the recorder did not start with the new settings: {e}");
+        }
+        result
+    }
+
+    /// Changes some of the settings, by the names they have in the settings file, and leaves the
+    /// others as they are now. Otherwise the same as [`Self::update_settings`].
+    pub fn change_settings(
+        &self,
+        changes: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<()> {
+        self.edit_settings(|now| now.with(changes))
     }
 
     /// Saves the settings. The recorder restarts if they change how it records, except during a
-    /// session: that carries on, and they apply the next time the recorder starts.
-    pub fn update_settings(&self, new: Settings) -> Result<Settings> {
-        let mut new = new.sanitized();
-        let old = {
+    /// session: that carries on, and they apply as soon as it ends.
+    pub fn update_settings(&self, new: Settings) -> Result<()> {
+        self.edit_settings(|_| Ok(new))
+    }
+
+    fn edit_settings(&self, edit: impl FnOnce(&Settings) -> Result<Settings>) -> Result<()> {
+        let (old, new) = {
             let mut settings = lock(&self.settings);
+            let mut new = edit(&settings)?.sanitized();
             // The window may not have heard yet of what the recorder noted down here.
             new.started |= settings.started;
             new.wayland_token = settings.wayland_token.clone();
-            new.save(&self.data_dir.join("settings.json"))?;
-            std::mem::replace(&mut *settings, new.clone())
-        };
-        self.enforce_limit();
-        let status = self.status();
-        if status.buffering && records_differently(&old, &new) {
-            if status.session {
-                lock(&self.status).restart_needed = true;
-            } else {
-                self.stop()?;
-                self.start()?;
+            if let Some(folder) = &new.recordings_dir {
+                if new.recordings_dir != settings.recordings_dir {
+                    moving::check_writable(folder)?;
+                }
             }
+            new.save(&self.data_dir.join("settings.json"))?;
+            (std::mem::replace(&mut *settings, new.clone()), new)
+        };
+        if new.storage_limit_gb != old.storage_limit_gb {
+            self.enforce_limit();
         }
-        Ok(new)
+        if new.recordings_dir != old.recordings_dir {
+            self.find_recordings();
+        }
+        self.apply_settings()
     }
 
     pub fn microphones(&self) -> Result<Vec<Microphone>> {
@@ -230,6 +353,7 @@ impl Controller {
                 ..self.settings()
             })?;
         }
+        progress(0.0);
         let list = self.outside(folder);
         let total = list.iter().map(|r| r.size_bytes).sum::<u64>().max(1);
         let (mut before, mut result) = (0, Moved::default());
@@ -380,11 +504,46 @@ impl Controller {
     }
 
     fn keep(&self, path: &Path, kind: Kind) -> Result<Recording> {
+        if fs::metadata(path)?.len() == 0 {
+            fs::remove_file(path)?;
+            return Err(Error::Empty);
+        }
         let duration = self.ffmpeg.as_ref().and_then(|f| f.duration_ms(path).ok()).unwrap_or(0);
         let title = path.file_stem().unwrap_or_default().to_string_lossy();
         let recording = lock(&self.library).add(path, kind, &title, duration)?;
         self.enforce_limit();
         Ok(recording)
+    }
+
+    /// Lists what openclip made in the recordings folder and doesn't know of.
+    fn find_recordings(&self) {
+        let Some(ffmpeg) = &self.ffmpeg else { return };
+        let dir = self.recordings_dir();
+        let strays = lock(&self.library).strays(&dir).unwrap_or_else(|e| {
+            log::warn!("could not look for recordings in {}: {e}", dir.display());
+            Vec::new()
+        });
+        for path in strays {
+            // Files that can't be played stay out. Looking takes a while, so the library isn't
+            // kept locked for it.
+            let Ok(duration) = ffmpeg.duration_ms(&path) else { continue };
+            if let Err(e) = lock(&self.library).adopt(&path, duration) {
+                log::warn!("could not list {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// Numbers start over if the library was damaged, and then an old thumbnail would show up on a
+    /// new recording.
+    fn drop_old_thumbnails(&self) {
+        let Ok(files) = fs::read_dir(self.data_dir.join("thumbnails")) else { return };
+        let library = lock(&self.library);
+        for path in files.filter_map(|f| Some(f.ok()?.path())) {
+            let id = path.file_stem().and_then(|s| s.to_str()?.parse().ok());
+            if !id.is_some_and(|id| library.knows(id)) {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 
     fn enforce_limit(&self) {
@@ -431,7 +590,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc,
+    };
     use tempfile::TempDir;
 
     /// Writes small files where the engine would write videos.
@@ -441,13 +603,14 @@ mod tests {
         running: bool,
         session: bool,
         files: u32,
+        broken: Arc<AtomicBool>,
         starts: Arc<Mutex<Vec<Settings>>>,
     }
 
     impl Fake {
         fn write(&mut self, kind: &str) -> PathBuf {
             self.files += 1;
-            let path = self.dir.join(format!("{kind} {}.mp4", self.files));
+            let path = self.dir.join(format!("{kind} 2026-01-01 00-00-{:02}.mp4", self.files));
             fs::create_dir_all(&self.dir).unwrap();
             fs::write(&path, [0; 100]).unwrap();
             path
@@ -480,7 +643,13 @@ mod tests {
         }
         fn stop_session(&mut self) -> RecorderResult<PathBuf> {
             self.session = false;
+            if self.broken.load(SeqCst) {
+                return Err("the drive is full".into());
+            }
             Ok(self.write("Session"))
+        }
+        fn is_healthy(&self) -> bool {
+            !self.broken.load(SeqCst)
         }
         fn encoder(&self) -> Option<String> {
             Some("fake".into())
@@ -624,7 +793,13 @@ mod tests {
             c.save_clip().unwrap();
         }
         let (new, stop) = (dir.path().join("new"), Cancel::default());
-        let result = c.move_recordings(&new, &stop, |_| stop.cancel()).unwrap();
+        let result = c
+            .move_recordings(&new, &stop, |p| {
+                if p > 0.0 {
+                    stop.cancel()
+                }
+            })
+            .unwrap();
         assert_eq!((result.moved, result.stayed, result.cancelled), (1, 2, true));
         assert_eq!(c.recordings().len(), 3);
         assert_eq!(c.outside(&new).len(), 2);
@@ -730,5 +905,151 @@ mod tests {
         assert!(thumb.is_file());
         c.delete(first.id).unwrap();
         assert!(!thumb.exists() && !first.path.exists() && source.path.exists());
+    }
+
+    fn video(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=64x64:r=30"])
+            .args(["-c:v", "mpeg4"])
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+
+    #[test]
+    fn leaves_other_peoples_videos_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = dir.path().join("videos");
+        video(&videos.join("Clip from my holiday.mp4"));
+        video(&videos.join("Clip 2026-12-31 19-07-00.mp4"));
+        let c = Controller::open(&dir.path().join("data"), &videos).unwrap();
+        assert_eq!(c.recordings().len(), 1);
+    }
+
+    #[test]
+    fn changes_wait_for_the_session_and_then_apply() {
+        let (_dir, c, starts) = controller();
+        c.toggle_session().unwrap();
+        c.update_settings(Settings { fps: 30, ..c.settings() }).unwrap();
+        c.toggle_session().unwrap();
+        assert_eq!(starts.lock().unwrap().last().unwrap().fps, 30);
+        assert!(!c.status().restart_needed && c.status().buffering);
+    }
+
+    #[test]
+    fn a_new_library_does_not_show_old_thumbnails() {
+        let (dir, c, _) = controller();
+        drop(c);
+        let videos = dir.path().join("videos");
+        video(&videos.join("Clip 2026-12-31 19-07-00.mp4"));
+        let old = dir.path().join("data/thumbnails/1.jpg");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, "of something else").unwrap();
+        let c = Controller::open(&dir.path().join("data"), &videos).unwrap();
+        let shown = c.thumbnail(c.recordings()[0].id).unwrap();
+        assert_ne!(fs::read(shown).unwrap(), b"of something else");
+    }
+
+    fn changes(text: &str) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn quick_changes_do_not_undo_each_other() {
+        let (_dir, c, starts) = controller();
+        c.start().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| c.change_settings(changes(r#"{"game_audio":false}"#)).unwrap());
+            s.spawn(|| c.change_settings(changes(r#"{"microphone":true}"#)).unwrap());
+            s.spawn(|| c.change_settings(changes(r#"{"fps":30}"#)).unwrap());
+        });
+        let s = c.settings();
+        assert_eq!((s.game_audio, s.microphone, s.fps), (false, true, 30));
+        assert!(!records_differently(starts.lock().unwrap().last().unwrap(), &s));
+        assert!(c.change_settings(changes(r#"{"fps":"many"}"#)).is_err());
+        assert_eq!(c.settings(), s);
+    }
+
+    #[test]
+    fn a_change_that_was_taken_back_needs_no_restart() {
+        let (_dir, c, starts) = controller();
+        c.toggle_session().unwrap();
+        c.change_settings(changes(r#"{"fps":30}"#)).unwrap();
+        c.change_settings(changes(r#"{"fps":60}"#)).unwrap();
+        assert!(!c.status().restart_needed);
+        c.toggle_session().unwrap();
+        assert_eq!(starts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_to_is_not_taken() {
+        let (dir, c, starts) = controller();
+        c.start().unwrap();
+        let file = dir.path().join("a file");
+        fs::write(&file, "").unwrap();
+        let before = c.settings();
+        let new = Settings { recordings_dir: Some(file), ..before.clone() };
+        assert!(c.update_settings(new).is_err());
+        assert_eq!(c.settings(), before);
+        assert!(c.status().buffering && starts.lock().unwrap().len() == 1);
+    }
+
+    #[test]
+    fn choosing_a_folder_lists_the_recordings_in_it() {
+        let (dir, c, _) = controller();
+        let folder = dir.path().join("from before");
+        video(&folder.join("Clip 2026-12-31 19-07-00.mp4"));
+        c.update_settings(Settings { recordings_dir: Some(folder), ..c.settings() }).unwrap();
+        assert_eq!(c.recordings().len(), 1);
+    }
+
+    fn breakable() -> (TempDir, Controller, Arc<AtomicBool>) {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let fake = Fake::default();
+        let broken = fake.broken.clone();
+        c.set_recorder(Box::new(fake));
+        (dir, c, broken)
+    }
+
+    #[test]
+    fn a_session_that_fails_to_end_is_over() {
+        let (_dir, c, broken) = breakable();
+        c.toggle_session().unwrap();
+        broken.store(true, SeqCst);
+        assert!(c.toggle_session().is_err());
+        assert!(!c.status().session && c.status().session_since_ms.is_none());
+        broken.store(false, SeqCst);
+        assert!(c.toggle_session().unwrap().is_none() && c.status().session);
+    }
+
+    #[test]
+    fn a_recorder_that_ends_by_itself_starts_again_once() {
+        let (_dir, c, broken) = breakable();
+        assert!(c.check_recorder().is_none());
+        c.toggle_session().unwrap();
+        assert!(c.check_recorder().is_none());
+        broken.store(true, SeqCst);
+        let found = c.check_recorder().unwrap();
+        assert!(found.running && found.session.is_some());
+        assert!(c.status().buffering && !c.status().session);
+        // It's still broken, so there's no point in going on.
+        assert!(!c.check_recorder().unwrap().running);
+        assert!(!c.status().buffering && c.status().problem.is_some());
+        assert!(c.check_recorder().is_none());
+        broken.store(false, SeqCst);
+        c.start().unwrap();
+        assert!(c.status().buffering && c.status().problem.is_none());
+    }
+
+    #[test]
+    fn an_empty_file_is_no_recording() {
+        let (dir, c, _) = controller();
+        let path = dir.path().join("Session 2026-01-01 00-00-00.mp4");
+        fs::write(&path, "").unwrap();
+        assert!(matches!(c.keep(&path, Kind::Session), Err(Error::Empty)));
+        assert!(!path.exists() && c.recordings().is_empty());
     }
 }
