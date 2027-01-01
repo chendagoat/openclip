@@ -16,7 +16,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicUsize, Ordering::SeqCst},
         Mutex, MutexGuard, PoisonError, TryLockError,
     },
     time::{Duration, Instant},
@@ -157,8 +157,8 @@ pub struct Controller {
     status: Mutex<Status>,
     settings: Mutex<Settings>,
     library: Mutex<Library>,
-    /// Whether every video that was there at the start is in the library. See [`Self::search_first`].
-    searched: AtomicBool,
+    /// How many searches for videos that are not listed still run. See [`Self::search_first`].
+    searches: AtomicUsize,
     /// The settings the recorder was last started with.
     recording_with: Mutex<Settings>,
     /// What the recorder remembers begins here at the earliest.
@@ -200,6 +200,16 @@ struct GameRun {
     leave_off: bool,
 }
 
+/// A search for videos that aren't listed. There can be two: the one at the start, and another in a
+/// folder that was chosen meanwhile.
+struct Search<'a>(&'a AtomicUsize);
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
 /// Everything the recorder remembered, and which parts of it to keep.
 struct Uncut {
     path: PathBuf,
@@ -224,6 +234,15 @@ impl Controller {
             // If it can't be saved, the next start finds it missing again.
             if let Err(e) = library.set_damaged() {
                 log::warn!("could not note that down: {e}");
+            }
+        }
+        let used = settings.started
+            || settings.cs2_highlights.is_some()
+            || settings.geometry_dash_highlights.is_some();
+        if used && !library_file.exists() && fs::read_dir(dir).is_err() {
+            // There may have been recordings, which will turn up once their drive is back.
+            if let Err(e) = library.set_lost() {
+                log::warn!("could not note down that the list is missing: {e}");
             }
         }
         if !had_settings && (has_videos || !library.is_empty()) {
@@ -252,7 +271,7 @@ impl Controller {
             session_game: Mutex::default(),
             settings: Mutex::new(settings),
             library: Mutex::new(library),
-            searched: AtomicBool::default(),
+            searches: AtomicUsize::new(1),
             making_thumbnail: Mutex::default(),
             taking_sound: Mutex::default(),
             exporting: Mutex::default(),
@@ -352,7 +371,7 @@ impl Controller {
         if settings.picture() != Settings::default().picture() {
             return None; // chosen before openclip kept note of that
         }
-        if encoder != Some(PROCESSOR) || settings.started || settings.picture_chosen {
+        if !encoder.is_some_and(is_processor) || settings.started || settings.picture_chosen {
             return None;
         }
         settings.lighten();
@@ -1036,7 +1055,7 @@ impl Controller {
 
     /// Whether videos may still be missing from the library, because openclip just started.
     pub fn is_searching(&self) -> bool {
-        !self.searched.load(SeqCst)
+        self.searches.load(SeqCst) > 0
     }
 
     /// The player has read that, or that the limits were lost with the settings. The limits apply again
@@ -1435,6 +1454,7 @@ impl Controller {
 
     /// Lists what openclip made in the recordings folder and doesn't know of.
     fn find_recordings(&self) {
+        let _search = self.search();
         self.adopt(self.unlisted());
     }
 
@@ -1447,7 +1467,7 @@ impl Controller {
             return;
         }
         // Nobody can confirm that while some are still missing.
-        let searched = self.searched.swap(false, SeqCst);
+        let _search = self.search();
         if let Err(e) = lock(&self.library).set_damaged() {
             log::warn!("could not note down that stars may be missing: {e}");
         }
@@ -1455,9 +1475,6 @@ impl Controller {
             log::warn!("could not note down that the limits may be wrong: {e}");
         }
         self.adopt(files);
-        if searched {
-            self.searched.store(true, SeqCst);
-        }
     }
 
     /// The files in the folder that should be in the library. While something is being recorded,
@@ -1472,11 +1489,23 @@ impl Controller {
 
     /// Lists what [`Self::unlisted`] found at the start.
     pub fn search_first(&self, files: Vec<PathBuf>) {
+        let _search = Search(&self.searches);
         self.adopt(files);
-        self.searched.store(true, SeqCst);
+    }
+
+    /// Goes on until what it returns is dropped.
+    fn search(&self) -> Search<'_> {
+        self.searches.fetch_add(1, SeqCst);
+        Search(&self.searches)
     }
 
     fn adopt(&self, files: Vec<PathBuf>) {
+        // The library was gone while these were out of reach, as on a drive that wasn't plugged in.
+        if !files.is_empty() && lock(&self.library).is_lost() {
+            if let Err(e) = lock(&self.library).set_damaged() {
+                log::warn!("could not note down that stars may be missing: {e}");
+            }
+        }
         let Some(ffmpeg) = &self.ffmpeg else { return };
         for path in files {
             // Files that can't be played stay out. Looking takes a while, so the library isn't
@@ -1573,9 +1602,16 @@ const FORGIVEN_AFTER: Duration = Duration::from_secs(600);
 const COPIES_STAY: Duration = Duration::from_secs(24 * 3600);
 const CUTS_TAKE_AT_MOST: Duration = Duration::from_secs(30);
 
-/// Follows the name of a file that highlights are cut from. The library doesn't list ".part" files.
-/// What OBS calls the encoder that runs on the processor.
+/// What OBS calls its encoder that runs on the processor.
 const PROCESSOR: &str = "obs_x264";
+/// Apple's. The ones for a graphics card have a longer name.
+const PROCESSOR_OF_A_MAC: &str = "com.apple.videotoolbox.videoencoder.h264";
+
+fn is_processor(encoder: &str) -> bool {
+    [PROCESSOR, PROCESSOR_OF_A_MAC].contains(&encoder)
+}
+
+/// Follows the name of a file that highlights are cut from. The library doesn't list ".part" files.
 const UNCUT: &str = " uncut.part.mp4";
 
 /// Only for names that nobody but openclip gives: people keep files of their own in this folder.
@@ -1647,7 +1683,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::highlights::{Around, What};
-    use std::sync::Arc;
+    use std::sync::{atomic::AtomicBool, Arc};
     use tempfile::TempDir;
 
     /// Opens it and finds what isn't listed, as the app does.
@@ -2076,6 +2112,12 @@ mod tests {
         };
         let usual = Settings::default().picture();
         assert_eq!(run(Settings::default(), PROCESSOR), (Some(720), 30, 10_000));
+        let mac = "com.apple.videotoolbox.videoencoder.h264";
+        assert_eq!(run(Settings::default(), mac), (Some(720), 30, 10_000));
+        for card in [".ave.avc", ".h264.gva"] {
+            let card = format!("com.apple.videotoolbox.videoencoder{card}");
+            assert_eq!(run(Settings::default(), &card), usual);
+        }
         assert_eq!(run(Settings::default(), "h264_texture_amf"), usual);
         let chosen = Settings { output_height: Some(1080), ..Default::default() };
         assert_eq!(run(chosen.clone(), PROCESSOR), chosen.picture());
@@ -3049,6 +3091,96 @@ mod tests {
         c.accept_library().unwrap();
         overflow(&c);
         assert_eq!(c.recordings().len(), 1, "the limit works again");
+    }
+
+    #[test]
+    fn a_folder_without_clips_is_no_sign_of_a_lost_library() {
+        let (dir, _) = damaged(|text| text.into());
+        let videos = dir.path().join("videos");
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::remove_dir_all(&videos).unwrap();
+        fs::create_dir(&videos).unwrap();
+        let c = reopen(&dir);
+        // The first clip, which writes the library.
+        lock(&c.library).keep_undecided().unwrap();
+        drop(c);
+        video(&videos.join("Clip 2026-12-31 19-07-00.mp4"));
+        let c = reopen(&dir);
+        assert_eq!(c.recordings().len(), 1);
+        assert!(!c.library_damaged());
+    }
+
+    #[test]
+    fn a_library_lost_while_the_drive_was_away_is_noticed_later() {
+        let (dir, favorite) = damaged(|text| text.into());
+        let (videos, away) = (dir.path().join("videos"), dir.path().join("away"));
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::rename(&videos, &away).unwrap();
+        for _ in 0..2 {
+            assert!(!reopen(&dir).library_damaged(), "nothing to ask about yet");
+        }
+        // Something new is recorded meanwhile, which writes a library again.
+        let c = reopen(&dir);
+        lock(&c.library).keep_undecided().unwrap();
+        drop(c);
+        let _ = fs::remove_dir_all(&videos);
+        fs::rename(&away, &videos).unwrap();
+        let c = reopen(&dir);
+        assert_eq!(c.recordings().len(), 3);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+        assert!(c.library_damaged());
+        c.accept_library().unwrap();
+        drop(c);
+        assert!(!reopen(&dir).library_damaged(), "asked only once");
+    }
+
+    #[test]
+    fn a_drive_that_comes_back_while_openclip_runs_asks_too() {
+        let (dir, favorite) = damaged(|text| text.into());
+        let (videos, away) = (dir.path().join("videos"), dir.path().join("away"));
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::rename(&videos, &away).unwrap();
+        let c = reopen(&dir);
+        let _ = fs::remove_dir_all(&videos);
+        fs::rename(&away, &videos).unwrap();
+        c.find_recordings(); // as after a session that ended badly
+        assert_eq!(c.recordings().len(), 3);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+        assert!(c.library_damaged());
+    }
+
+    #[test]
+    fn players_with_only_highlights_are_asked_too() {
+        let (dir, favorite) = damaged(|text| text.into());
+        let (videos, away) = (dir.path().join("videos"), dir.path().join("away"));
+        // The recorder only ever went on with a game.
+        let settings = Settings { cs2_highlights: Some(true), ..Default::default() };
+        settings.save(&dir.path().join("data/settings.json")).unwrap();
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::rename(&videos, &away).unwrap();
+        let c = reopen(&dir);
+        lock(&c.library).keep_undecided().unwrap(); // a new highlight writes the library
+        drop(c);
+        let _ = fs::remove_dir_all(&videos);
+        fs::rename(&away, &videos).unwrap();
+        let c = reopen(&dir);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+        assert!(c.library_damaged());
+    }
+
+    #[test]
+    fn a_search_that_ends_does_not_end_another() {
+        let (dir, _) = damaged(|_| "{not json".into());
+        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let chosen = c.search();
+        c.search_first(c.unlisted());
+        assert!(c.is_searching() && c.accept_library().is_err());
+        drop(chosen);
+        assert!(!c.is_searching());
+        c.accept_library().unwrap();
     }
 
     #[test]
