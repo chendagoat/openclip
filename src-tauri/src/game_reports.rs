@@ -635,6 +635,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "CS2 doesn't run on a Mac")]
     fn turns_on_for_people_who_play() {
         let pc = pc("1767200000");
         assert_eq!(pc.games.connection(Game::Cs2), idle(State::Off));
@@ -682,6 +683,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "CS2 doesn't run on a Mac")]
     fn uninstalling_takes_the_file_and_leaves_the_switch() {
         let pc = pc("0");
         pc.games.switch(Game::Cs2, true).unwrap();
@@ -695,6 +697,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "CS2 doesn't run on a Mac")]
     fn a_file_that_is_gone_or_old_is_written_again() {
         let pc = pc("0");
         pc.games.switch(Game::Cs2, true).unwrap();
@@ -718,6 +721,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "CS2 doesn't run on a Mac")]
     fn says_which_file_is_in_the_way() {
         let pc = pc("1767200000");
         // A folder can't be written to or removed like a file.
@@ -731,6 +735,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "CS2 doesn't run on a Mac")]
     fn says_if_the_address_is_taken() {
         let pc = pc("1767200000");
         let other = std::net::TcpListener::bind(("127.0.0.1", pc.port)).unwrap();

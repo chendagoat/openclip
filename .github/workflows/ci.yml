@@ -183,8 +183,15 @@ jobs:
           ditto /tmp/openclip/openclip.app /Applications/openclip.app
           hdiutil detach /tmp/openclip
           ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip
-      - run: cargo test --workspace --release --locked --no-fail-fast
+      # Names the tests that fail next to the step, also for people who can't open the log.
+      - name: Run the tests
         if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          cargo test --workspace --release --locked --no-fail-fast 2>&1 | tee tests.log || {
+            grep -E '\.\.\. FAILED$|panicked at|^error' -A1 tests.log | head -40 | sed 's/%/%25/g' | awk 'BEGIN { printf "::error::" } { printf "%s%%0A", $0 }'
+            exit 1
+          }
         env:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
