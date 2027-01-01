@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    # A branch without a pull request is listed here while it needs the checks of every system.
-    branches: [main, storage-warning]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -43,7 +42,7 @@ jobs:
           npm --prefix ui run build
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: ./scripts/say-what-failed.sh cargo test --workspace --locked
+      - run: cargo test --workspace --locked
       - name: Record a screen
         run: |
           pulseaudio --start --exit-idle-time=-1
@@ -148,7 +147,7 @@ jobs:
         arch: [arm64, x86_64]
     # Trying the Apple silicon app takes an Apple silicon Mac, and GitHub often has none free. Only
     # building it works on an Intel one too, so a release doesn't have to wait.
-    runs-on: ${{ matrix.arch == 'arm64' && github.ref != 'refs/heads/main' && 'macos-latest' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -178,19 +177,26 @@ jobs:
         with: { name: 'openclip-mac-${{ matrix.arch }}', path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
       # Pull requests are where the Mac app is tested. On main there is only the release to build.
       - name: Install the app and save a clip
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name == 'pull_request'
         run: |
           hdiutil attach -nobrowse -mountpoint /tmp/openclip target/release/bundle/dmg/*.dmg
           ditto /tmp/openclip/openclip.app /Applications/openclip.app
           hdiutil detach /tmp/openclip
           ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip
-      - run: ./scripts/say-what-failed.sh cargo test --workspace --release --locked --no-fail-fast
-        if: github.ref != 'refs/heads/main'
+      # Names the tests that fail next to the step, also for people who can't open the log.
+      - name: Run the tests
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          cargo test --workspace --release --locked --no-fail-fast 2>&1 | tee tests.log || {
+            grep -E '\.\.\. FAILED$|panicked at|^error' -A1 tests.log | head -40 | sed 's/%/%25/g' | awk 'BEGIN { printf "::error::" } { printf "%s%%0A", $0 }'
+            exit 1
+          }
         env:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
       - name: Replace an app the way an update does
-        if: github.ref != 'refs/heads/main'
+        if: github.event_name == 'pull_request'
         run: |
           export OPENCLIP_DMG=$(echo "$PWD"/target/release/bundle/dmg/*.dmg)
           cargo test -p openclip --release --locked -- --ignored replaces_a_real_mac_app

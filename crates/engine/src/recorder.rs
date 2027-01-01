@@ -3,7 +3,7 @@ use crate::{
     Error, Result,
 };
 use libobs_wrapper::{
-    capabilities::{EncoderTypeInfo, ListValue, PropertyKind},
+    capabilities::{EncoderTypeInfo, ListValue, ObsCapabilities, PropertyKind},
     context::ObsContext,
     data::{
         audio::{AudioMixMask, ObsAudioInfo},
@@ -78,6 +78,19 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
+/// Puts Apple's encoder that runs on the processor behind x264, which does as well. OBS takes at most
+/// one finished picture from it for each new one (mac-videotoolbox 32.1, `vt_encode`). Once it has
+/// fallen behind on a slow Mac it stays there, and OBS can't save a clip until it catches up.
+fn last_resort_last<T>(encoders: &mut [T], id: impl Fn(&T) -> &str) {
+    encoders.sort_by_key(|encoder| id(encoder) == "com.apple.videotoolbox.videoencoder.h264");
+}
+
+fn encoders(capabilities: &ObsCapabilities) -> Vec<&EncoderTypeInfo> {
+    let mut all = capabilities.select_video_encoder().codec("h264").prefer_hardware().matches();
+    last_resort_last(&mut all, |encoder| encoder.id());
+    all
+}
+
 /// How many pictures x264 works on at once. By itself it takes one and a half for every core, and
 /// keeps several whole pictures in memory for each: almost 1 GB at 1080p with 16 cores, where 4 do
 /// the same work in 380 MB. `None` leaves it to x264, which takes fewer on a small processor.
@@ -137,6 +150,12 @@ impl ObsRecorder {
         self.running.as_ref().map(|r| r.encoder.as_str())
     }
 
+    /// The encoder that the next start will try first.
+    pub fn likely_encoder(&self) -> Option<String> {
+        let capabilities = self.context.capabilities().ok()?;
+        encoders(&capabilities).first().map(|encoder| encoder.id().to_owned())
+    }
+
     /// Starts keeping the last seconds of play.
     pub fn start(&mut self) -> Result<()> {
         if self.running.is_some() {
@@ -171,8 +190,7 @@ impl ObsRecorder {
         // An encoder can be listed and still not work (an old driver, no free hardware session),
         // so the only real test is to start with it.
         let mut failures = Vec::new();
-        for encoder in capabilities.select_video_encoder().codec("h264").prefer_hardware().matches()
-        {
+        for encoder in encoders(&capabilities) {
             match self.try_encoder(encoder, &audio) {
                 Ok(video) => {
                     log::info!("recording with {}", encoder.id());
@@ -708,6 +726,9 @@ impl Recorder for ObsRecorder {
     fn encoder(&self) -> Option<String> {
         ObsRecorder::encoder(self).map(str::to_owned)
     }
+    fn likely_encoder(&self) -> Option<String> {
+        ObsRecorder::likely_encoder(self)
+    }
     fn wayland_token(&self) -> Option<String> {
         ObsRecorder::wayland_token(self)
     }
@@ -718,7 +739,7 @@ impl Recorder for ObsRecorder {
 
 #[cfg(test)]
 mod tests {
-    use super::{game_name, missed, output_size, x264_threads, Frames};
+    use super::{game_name, last_resort_last, missed, output_size, x264_threads, Frames};
 
     #[test]
     fn names_games_after_their_window() {
@@ -736,6 +757,19 @@ mod tests {
         assert_eq!(missed(at(100, 5), at(200, 30)), 0.25);
         assert_eq!(missed(at(100, 5), at(100, 5)), 0.0);
         assert_eq!(missed(at(900, 90), at(60, 0)), 0.0); // counted anew
+    }
+
+    #[test]
+    fn apples_slow_encoder_comes_after_x264() {
+        const SLOW: &str = "com.apple.videotoolbox.videoencoder.h264";
+        let card = "com.apple.videotoolbox.videoencoder.ave.avc";
+        let order = |mut ids: Vec<&'static str>| {
+            last_resort_last(&mut ids, |id| id);
+            ids
+        };
+        assert_eq!(order(vec![card, SLOW, "obs_x264"]), [card, "obs_x264", SLOW]);
+        assert_eq!(order(vec![SLOW]), [SLOW]);
+        assert_eq!(order(vec!["h264_texture_amf", "obs_x264"]), ["h264_texture_amf", "obs_x264"]);
     }
 
     #[test]
