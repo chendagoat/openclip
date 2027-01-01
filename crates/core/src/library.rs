@@ -24,6 +24,17 @@ pub struct Recording {
     pub size_bytes: u64,
     #[serde(default)]
     pub favorite: bool,
+    /// A highlight from Deathmatch that the player hasn't kept or deleted yet.
+    #[serde(default)]
+    pub undecided: bool,
+}
+
+impl Recording {
+    /// Whether openclip made this by itself. The file's name says so, which a lost library or an
+    /// older openclip can't undo.
+    pub fn is_highlight(&self) -> bool {
+        is_highlight(&self.path)
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -67,6 +78,28 @@ impl Library {
         title: &str,
         duration_ms: u64,
     ) -> Result<Recording> {
+        self.insert(path, kind, title, duration_ms, false)
+    }
+
+    /// Lists a highlight. One that is `undecided` waits for the player's answer.
+    pub fn add_highlight(
+        &mut self,
+        path: &Path,
+        title: &str,
+        duration_ms: u64,
+        undecided: bool,
+    ) -> Result<Recording> {
+        self.insert(path, Kind::Clip, title, duration_ms, undecided)
+    }
+
+    fn insert(
+        &mut self,
+        path: &Path,
+        kind: Kind,
+        title: &str,
+        duration_ms: u64,
+        undecided: bool,
+    ) -> Result<Recording> {
         // A file has one entry, also if it was found in its folder just before this.
         self.index.recordings.retain(|r| r.path != path);
         let recording = Recording {
@@ -78,6 +111,7 @@ impl Library {
             duration_ms,
             size_bytes: fs::metadata(path)?.len(),
             favorite: false,
+            undecided,
         };
         self.index.next_id += 1;
         self.index.recordings.push(recording.clone());
@@ -97,6 +131,12 @@ impl Library {
 
     pub fn set_favorite(&mut self, id: u64, favorite: bool) -> Result<()> {
         self.get_mut(id)?.favorite = favorite;
+        self.save()
+    }
+
+    /// Keeps every highlight that was waiting for an answer.
+    pub fn keep_undecided(&mut self) -> Result<()> {
+        self.index.recordings.iter_mut().for_each(|r| r.undecided = false);
         self.save()
     }
 
@@ -124,13 +164,17 @@ impl Library {
         self.list().iter().map(|r| r.size_bytes).sum()
     }
 
-    /// The recordings to delete to get under `limit`: oldest first, never a favorite, and never
-    /// the newest recording, so a save can't delete what it just made.
-    pub fn cleanup_plan(&self, limit: u64) -> Vec<u64> {
-        let list = self.list();
+    /// What to delete to get the highlights under `limit`, or everything else: oldest first, never
+    /// a favorite, and never the newest, so a save can't delete what it just made. Highlights that
+    /// nobody has said they want go before the others.
+    pub fn cleanup_plan(&self, limit: u64, highlights: bool) -> Vec<u64> {
+        let mut list = self.list();
+        list.retain(|r| r.is_highlight() == highlights);
         let mut total: u64 = list.iter().map(|r| r.size_bytes).sum();
         let mut plan = Vec::new();
-        for r in list.iter().skip(1).rev().filter(|r| !r.favorite) {
+        let mut order: Vec<_> = list.iter().skip(1).rev().filter(|r| !r.favorite).collect();
+        order.sort_by_key(|r| !r.undecided);
+        for r in order {
             if total <= limit {
                 break;
             }
@@ -141,8 +185,8 @@ impl Library {
     }
 
     /// Applies [`Self::cleanup_plan`] and returns what was deleted.
-    pub fn enforce_limit(&mut self, limit: u64) -> Vec<u64> {
-        let mut plan = self.cleanup_plan(limit);
+    pub fn enforce_limit(&mut self, limit: u64, highlights: bool) -> Vec<u64> {
+        let mut plan = self.cleanup_plan(limit, highlights);
         plan.retain(|&id| match self.delete(id) {
             Ok(()) => true,
             Err(e) => {
@@ -202,6 +246,12 @@ impl Library {
         Ok(())
     }
 
+    /// Lets a test go over a limit without filling the drive.
+    #[cfg(test)]
+    pub(crate) fn pretend_size(&mut self, bytes: u64) {
+        self.index.recordings.iter_mut().for_each(|r| r.size_bytes = bytes);
+    }
+
     pub fn knows(&self, id: u64) -> bool {
         self.get(id).is_ok()
     }
@@ -219,6 +269,21 @@ impl Library {
 /// their own in the same folder, so only names that start the way openclip writes them count, such
 /// as "Clip 2026-12-31 19-07-00 trim 1.mp4".
 fn kind_of(path: &Path) -> Option<Kind> {
+    Some(read_name(path)?.0)
+}
+
+/// "Clip 2026-12-31 19-07-00 highlight 1.mp4", perhaps with another number behind it from being
+/// moved to where that name was taken. What is trimmed from one is the player's own clip.
+pub(crate) fn is_highlight(path: &Path) -> bool {
+    let Some((Kind::Clip, after)) = read_name(path) else { return false };
+    after.strip_prefix(" highlight ").is_some_and(|number| {
+        number.starts_with(|c: char| c.is_ascii_digit())
+            && number.bytes().all(|b| b.is_ascii_digit() || b == b' ')
+    })
+}
+
+/// The kind of recording that a file's name tells of, and what follows the time in it.
+fn read_name(path: &Path) -> Option<(Kind, &str)> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".mp4").filter(|s| !s.ends_with(".part"))?;
     let (word, rest) = stem.split_once(' ')?;
@@ -232,7 +297,7 @@ fn kind_of(path: &Path) -> Option<Kind> {
         b'0' => b.is_ascii_digit(),
         _ => b == like,
     });
-    (is_time && (after.is_empty() || after.starts_with(' '))).then_some(kind)
+    (is_time && (after.is_empty() || after.starts_with(' '))).then_some((kind, after))
 }
 
 #[cfg(test)]
@@ -383,11 +448,65 @@ mod tests {
         let old = add(&dir, &mut lib, "old.mp4", 100);
         let mid = add(&dir, &mut lib, "mid.mp4", 100);
         let new = add(&dir, &mut lib, "new.mp4", 100);
-        assert!(lib.cleanup_plan(400).is_empty());
-        assert_eq!(lib.cleanup_plan(399), [old]);
-        assert_eq!(lib.cleanup_plan(200), [old, mid]);
-        assert_eq!(lib.enforce_limit(0), [old, mid]);
+        assert!(lib.cleanup_plan(400, false).is_empty());
+        assert_eq!(lib.cleanup_plan(399, false), [old]);
+        assert_eq!(lib.cleanup_plan(200, false), [old, mid]);
+        assert_eq!(lib.enforce_limit(0, false), [old, mid]);
         assert_eq!(lib.list().iter().map(|r| r.id).collect::<Vec<_>>(), [new, fav]);
         assert_eq!(lib.total_bytes(), 200);
+    }
+
+    #[test]
+    fn names_tell_highlights_from_clips() {
+        for (after, expected) in [
+            (" highlight 1", true),
+            (" highlight 12", true),
+            (" highlight 1 2", true),
+            (" highlight 1 trim 1", false),
+            (" highlight", false),
+            (" highlight  ", false),
+            (" highlights 1", false),
+            (" trim 1", false),
+            ("", false),
+        ] {
+            let name = format!("Clip 2026-12-31 19-07-00{after}.mp4");
+            assert_eq!(is_highlight(Path::new(&name)), expected, "{name}");
+        }
+        assert!(!is_highlight(Path::new("Session 2026-12-31 19-07-00 highlight 1.mp4")));
+        assert!(!is_highlight(Path::new("Clip 2026-12-31 19-07-00 highlight 1.part.mp4")));
+    }
+
+    fn highlight(dir: &TempDir, lib: &mut Library, n: u32, undecided: bool) -> u64 {
+        let path = dir.path().join(format!("Clip 2026-12-31 19-07-00 highlight {n}.mp4"));
+        fs::write(&path, [0; 100]).unwrap();
+        lib.add_highlight(&path, "1 kill", 1000, undecided).unwrap().id
+    }
+
+    #[test]
+    fn each_limit_is_for_its_own_kind() {
+        let (dir, mut lib) = library();
+        let clip = add(&dir, &mut lib, "Clip 2026-12-31 18-00-00.mp4", 100);
+        let session = add(&dir, &mut lib, "Session 2026-12-31 18-30-00.mp4", 100);
+        let first = highlight(&dir, &mut lib, 1, false);
+        let second = highlight(&dir, &mut lib, 2, false);
+        assert_eq!(lib.cleanup_plan(0, true), [first]);
+        assert_eq!(lib.cleanup_plan(0, false), [clip]);
+        assert!(lib.cleanup_plan(200, true).is_empty() && lib.cleanup_plan(200, false).is_empty());
+        lib.enforce_limit(0, true);
+        assert_eq!(lib.list().iter().map(|r| r.id).collect::<Vec<_>>(), [second, session, clip]);
+    }
+
+    #[test]
+    fn undecided_highlights_go_first() {
+        let (dir, mut lib) = library();
+        let wanted = highlight(&dir, &mut lib, 1, false);
+        let waiting = [2, 3].map(|n| highlight(&dir, &mut lib, n, true));
+        highlight(&dir, &mut lib, 4, true);
+        assert_eq!(lib.cleanup_plan(300, true), [waiting[0]]);
+        assert_eq!(lib.cleanup_plan(0, true), [waiting[0], waiting[1], wanted]);
+        lib.keep_undecided().unwrap();
+        let lib = Library::open(&dir.path().join("library.json")).unwrap();
+        assert_eq!(lib.cleanup_plan(300, true), [wanted]);
+        assert!(lib.list().iter().all(|r| !r.undecided));
     }
 }

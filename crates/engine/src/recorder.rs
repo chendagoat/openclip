@@ -198,8 +198,9 @@ impl ObsRecorder {
         }
     }
 
-    /// Writes the last seconds of play to a file and returns it once it is complete.
-    pub fn save_clip(&mut self) -> Result<PathBuf> {
+    /// Writes the last seconds of play to a file. Returns it once it is complete, and the moment
+    /// it was asked for, which is where the recording in it ends.
+    pub fn save_clip(&mut self) -> Result<(PathBuf, Instant)> {
         if self.running.is_none() {
             return Err(Error::NotRunning);
         }
@@ -207,8 +208,9 @@ impl ObsRecorder {
         if let Some(last) = self.last_clip {
             std::thread::sleep(Duration::from_millis(1_050).saturating_sub(last.elapsed()));
         }
-        self.last_clip = Some(Instant::now());
-        Ok(self.replay.save_buffer()?.into())
+        let asked = Instant::now();
+        self.last_clip = Some(asked);
+        Ok((self.replay.save_buffer()?.into(), asked))
     }
 
     pub fn start_session(&mut self) -> Result<()> {
@@ -512,7 +514,7 @@ impl Recorder for ObsRecorder {
     fn stop(&mut self) -> RecorderResult<Option<PathBuf>> {
         Ok(ObsRecorder::stop(self)?)
     }
-    fn save_clip(&mut self) -> RecorderResult<PathBuf> {
+    fn save_clip(&mut self) -> RecorderResult<(PathBuf, Instant)> {
         Ok(ObsRecorder::save_clip(self)?)
     }
     fn start_session(&mut self) -> RecorderResult<()> {

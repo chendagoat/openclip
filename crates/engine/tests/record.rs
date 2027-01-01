@@ -44,6 +44,25 @@ fn see_real_pixels() {
     assert_ne!(unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) }, 0);
 }
 
+/// The longest time between two frames, in seconds.
+fn longest_gap(path: &Path) -> f64 {
+    let out = Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:v", "-c", "copy", "-f", "framecrc", "-"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    // "#tb 0: 1/15360", and then a line for each frame: stream, decoding time, and so on.
+    let unit = text.lines().find_map(|l| l.strip_prefix("#tb 0: 1/")).unwrap();
+    let times = text.lines().filter(|l| !l.starts_with('#'));
+    let times: Vec<i64> =
+        times.map(|l| l.split(',').nth(1).unwrap().trim().parse().unwrap()).collect();
+    assert!(times.len() > 1);
+    let gap = times.windows(2).map(|t| t[1] - t[0]).max().unwrap();
+    gap as f64 / unit.trim().parse::<f64>().unwrap()
+}
+
 // One test, because OBS can only run once per process.
 #[test]
 #[ignore = "needs a display and OBS"]
@@ -78,15 +97,22 @@ fn records_clips_and_sessions() {
     assert!(rec.is_healthy());
 
     // A clip saved while a session records is about as long as the buffer, not the session.
-    let clip = rec.save_clip().unwrap();
+    let (clip, asked) = rec.save_clip().unwrap();
     let ms = ff.duration_ms(&clip).unwrap();
     assert!((4_000..=7_500).contains(&ms), "clip is {ms} ms");
-    assert!(brightest(&clip) > 100, "clip is black");
+    assert!(brightest(&clip) > 100, "clip is black (is the screen on?)");
+
+    // Another one right away waits for a name of its own, and says when it really saved.
+    let (soon, asked_again) = rec.save_clip().unwrap();
+    assert_ne!(soon, clip);
+    assert!(asked_again - asked >= Duration::from_secs(1));
 
     let session = rec.stop_session().unwrap();
     let ms = ff.duration_ms(&session).unwrap();
-    assert!((8_000..=12_000).contains(&ms), "session is {ms} ms");
-    assert!(brightest(&session) > 100, "session is black");
+    assert!((8_000..=14_000).contains(&ms), "session is {ms} ms");
+    let gap = longest_gap(&session);
+    assert!(gap < 0.5, "saving clips left a gap of {gap} s in the session");
+    assert!(brightest(&session) > 100, "session is black (is the screen on?)");
     assert_intact(&session);
     println!("microphones: {:?}", rec.microphones().unwrap());
     assert_intact(&clip);
@@ -95,7 +121,7 @@ fn records_clips_and_sessions() {
 
     // The buffer keeps going after a session, and new settings apply after a restart.
     sleep(Duration::from_secs(1));
-    let second = rec.save_clip().unwrap();
+    let (second, _) = rec.save_clip().unwrap();
     assert_ne!(second, clip);
     assert_intact(&second);
     rec.stop().unwrap();

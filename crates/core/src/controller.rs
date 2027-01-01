@@ -2,7 +2,9 @@
 //! here, from any thread.
 
 use crate::{
-    library::{Kind, Library, Recording},
+    cs2,
+    highlights::{Kill, Play, Plays},
+    library::{self, Kind, Library, Recording},
     media::Ffmpeg,
     moving,
     settings::{Microphone, Settings},
@@ -26,7 +28,8 @@ pub trait Recorder: Send {
     fn start(&mut self) -> RecorderResult<()>;
     /// Returns the session's file if stopping ended one.
     fn stop(&mut self) -> RecorderResult<Option<PathBuf>>;
-    fn save_clip(&mut self) -> RecorderResult<PathBuf>;
+    /// Returns the file, and the moment at which it ends.
+    fn save_clip(&mut self) -> RecorderResult<(PathBuf, Instant)>;
     fn start_session(&mut self) -> RecorderResult<()>;
     fn stop_session(&mut self) -> RecorderResult<PathBuf>;
     /// False if recording ended without being asked to, as when the graphics driver restarts or
@@ -87,6 +90,20 @@ pub struct Controller {
     last_recovery: Mutex<Option<Instant>>,
     /// Thumbnails are made one at a time, so opening a long library doesn't take over the computer.
     making_thumbnail: Mutex<()>,
+    /// Kills that are still to be saved.
+    plays: Mutex<Plays>,
+    /// Held while highlights are saved and cut, so whoever waits for it loses none. Never to be
+    /// waited for while holding the recorder, because saving takes that second.
+    cutting: Mutex<()>,
+    /// Why the last highlight couldn't be saved, until one can be again.
+    highlight_problem: Mutex<Option<String>>,
+}
+
+/// Everything the recorder remembered, and which parts of it to keep.
+struct Uncut {
+    path: PathBuf,
+    ends: Instant,
+    plays: Vec<Play>,
 }
 
 impl Controller {
@@ -103,9 +120,13 @@ impl Controller {
             settings: Mutex::new(settings),
             library: Mutex::new(Library::open(&data_dir.join("library.json"))?),
             making_thumbnail: Mutex::default(),
+            plays: Mutex::default(),
+            cutting: Mutex::default(),
+            highlight_problem: Mutex::default(),
         };
         lock(&this.library).forget_foreign()?;
         this.drop_old_thumbnails();
+        this.drop_unfinished_highlights();
         this.find_recordings();
         // A move that was cut off leaves the originals where they were, and part of a copy here.
         let dir = this.recordings_dir();
@@ -113,10 +134,6 @@ impl Controller {
             if let Some(name) = r.path.file_name() {
                 let _ = fs::remove_file(moving::unfinished(&dir.join(name)));
             }
-        }
-        // Recordings mean that someone turned the recorder on, even before this was kept track of.
-        if !lock(&this.library).list().is_empty() {
-            lock(&this.settings).started = true;
         }
         Ok(this)
     }
@@ -160,6 +177,8 @@ impl Controller {
         }
         let settings = self.settings();
         r.configure(&settings, &self.recordings_dir());
+        // A kill can come in while the recorder stops. What it remembers from now on isn't of it.
+        self.forget_plays();
         r.start().map_err(Error::Recorder)?;
         *lock(&self.recording_with) = settings;
         *lock(&self.status) = Status {
@@ -182,13 +201,21 @@ impl Controller {
 
     /// Stops recording. A running session is kept and returned.
     pub fn stop(&self) -> Result<Option<Recording>> {
-        match self.with_recorder(|r| self.halt(r)) {
+        let mut uncut = None;
+        let ended = self.with_recorder(|r| {
+            uncut = self.save_last_plays(r);
+            self.halt(r)
+        });
+        let session = match ended {
             Ok(session) => session.map(|path| self.keep(&path, Kind::Session)).transpose(),
             Err(e) => {
                 self.find_recordings(); // what there is of the session
                 Err(e)
             }
-        }
+        };
+        self.finish(uncut);
+        self.wait_for_cuts(); // or they would be lost if the app is closing
+        session
     }
 
     /// Restarts the recorder if it records with other settings than the current ones. A session
@@ -197,7 +224,8 @@ impl Controller {
         if !self.status().buffering {
             return Ok(()); // the next start uses them, and so does one that is still going on
         }
-        self.with_recorder(|r| {
+        let mut uncut = None;
+        let result = self.with_recorder(|r| {
             let changed = records_differently(&lock(&self.recording_with), &self.settings());
             {
                 let mut status = lock(&self.status);
@@ -206,11 +234,14 @@ impl Controller {
                     return Ok(());
                 }
             }
+            uncut = self.save_last_plays(r);
             if let Err(e) = self.halt(r) {
                 log::warn!("while restarting the recorder: {e}");
             }
             self.launch(r).inspect_err(|e| lock(&self.status).problem = Some(e.to_string()))
-        })
+        });
+        self.finish(uncut);
+        result
     }
 
     /// Notices a recorder that ended by itself and starts it again. Returns `None` if all is well.
@@ -230,6 +261,7 @@ impl Controller {
             return None;
         }
         log::warn!("recording ended by itself");
+        self.forget_plays();
         let had_session = self.status().session;
         let session = self.halt(r).unwrap_or_else(|e| {
             log::warn!("while cleaning up: {e}");
@@ -262,7 +294,173 @@ impl Controller {
             self.remember_wayland_token(r.as_ref());
             r.save_clip().map_err(Error::Recorder)
         })?;
-        self.keep(&path, Kind::Clip)
+        self.keep(&path.0, Kind::Clip)
+    }
+
+    /// Notes down kills, to be saved a little later together with what comes after them. They are
+    /// lost if nothing is being recorded.
+    pub fn add_kills(&self, kills: Vec<Kill>) {
+        if self.status().buffering && self.has_ffmpeg() {
+            lock(&self.plays).add(kills);
+        }
+    }
+
+    /// Saves highlights if it's time to. To be called about twice a second. Trouble goes into the
+    /// log and [`Self::highlight_problem`], because the player is in the middle of a game.
+    pub fn save_highlights(&self) -> Vec<Recording> {
+        if !self.highlights_are_due() {
+            return Vec::new();
+        }
+        let _one_at_a_time = lock(&self.cutting);
+        let mut uncut = None;
+        let result = self.with_recorder(|r| {
+            // Waiting for the recorder takes a while, and it may have been turned off since.
+            if self.highlights_are_due() {
+                uncut = self.save_plays(r, |plays, ends| plays.take(ends));
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            log::warn!("could not save highlights: {e}");
+        }
+        uncut.map(|uncut| self.cut_all(&uncut)).unwrap_or_default()
+    }
+
+    pub fn highlight_problem(&self) -> Option<String> {
+        lock(&self.highlight_problem).clone()
+    }
+
+    fn highlights_are_due(&self) -> bool {
+        // What the recorder runs with, which the settings may be ahead of during a session.
+        let buffer = lock(&self.recording_with).buffer_seconds;
+        let due = lock(&self.plays).due(Duration::from_secs(buffer.into()));
+        due.is_some_and(|due| Instant::now() >= due)
+    }
+
+    /// Saves every play there is, because the recorder is about to stop.
+    fn save_last_plays(&self, r: &mut Box<dyn Recorder>) -> Option<Uncut> {
+        if lock(&self.plays).is_empty() {
+            return None;
+        }
+        if !self.status().buffering || !r.is_healthy() {
+            self.forget_plays();
+            return None;
+        }
+        self.save_plays(r, Plays::take_all)
+    }
+
+    fn forget_plays(&self) {
+        let lost = lock(&self.plays).clear();
+        if lost > 0 {
+            log::warn!("{lost} kills were not saved, because recording had ended");
+        }
+    }
+
+    /// Has the recorder write down everything it remembers, for `take` to choose from.
+    fn save_plays(
+        &self,
+        r: &mut Box<dyn Recorder>,
+        take: impl FnOnce(&mut Plays, Instant) -> Vec<Play>,
+    ) -> Option<Uncut> {
+        self.remember_wayland_token(r.as_ref());
+        let saved = r.save_clip();
+        // Also if it went wrong, or the next try would be for footage that is gone by then.
+        let ends = saved.as_ref().map_or_else(|_| Instant::now(), |(_, ends)| *ends);
+        let plays = take(&mut lock(&self.plays), ends);
+        let uncut = saved.map_err(Error::Recorder).and_then(|(path, ends)| {
+            // Right away, or it would be listed as a clip.
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let hidden = path.with_file_name(format!("{stem}{UNCUT}"));
+            if let Err(e) = fs::rename(&path, &hidden) {
+                let _ = fs::remove_file(&path);
+                return Err(e.into());
+            }
+            Ok(Uncut { path: hidden, ends, plays })
+        });
+        uncut.map_err(|e| self.note_highlight_problem(&e)).ok()
+    }
+
+    /// Cuts what was saved as the recorder stopped. Waits for other cuts only if there is something
+    /// to cut, so starting a session never does.
+    fn finish(&self, uncut: Option<Uncut>) {
+        if let Some(uncut) = uncut {
+            let _one_at_a_time = lock(&self.cutting);
+            self.cut_all(&uncut);
+        }
+    }
+
+    fn wait_for_cuts(&self) {
+        drop(lock(&self.cutting));
+    }
+
+    /// Cuts the plays out of what was saved. Nothing of it stays but the highlights.
+    fn cut_all(&self, uncut: &Uncut) -> Vec<Recording> {
+        let mut made = Vec::new();
+        let mut problem = None;
+        match self.length(&uncut.path) {
+            Ok(length) => {
+                for (n, play) in uncut.plays.iter().enumerate() {
+                    match self.cut(uncut, length, n + 1, play) {
+                        Ok(highlight) => made.push(highlight),
+                        Err(e) => problem = Some(e),
+                    }
+                }
+            }
+            Err(e) => problem = Some(e),
+        }
+        if let Err(e) = fs::remove_file(&uncut.path) {
+            log::warn!("{} is no longer needed but stays: {e}", uncut.path.display());
+        }
+        match problem {
+            Some(e) => self.note_highlight_problem(&e),
+            None => *lock(&self.highlight_problem) = None,
+        }
+        self.enforce_limit();
+        made
+    }
+
+    fn length(&self, path: &Path) -> Result<u64> {
+        if fs::metadata(path)?.len() == 0 {
+            return Err(Error::Empty);
+        }
+        self.ffmpeg.as_ref().ok_or(Error::NoFfmpeg)?.duration_ms(path)
+    }
+
+    fn cut(&self, uncut: &Uncut, length: u64, number: usize, play: &Play) -> Result<Recording> {
+        let ffmpeg = self.ffmpeg.as_ref().ok_or(Error::NoFfmpeg)?;
+        // The file ends at a known moment. Where it begins depends on the last keyframe.
+        let place = |t: Instant| {
+            let before_end = uncut.ends.saturating_duration_since(t).as_millis();
+            length.saturating_sub(u64::try_from(before_end).unwrap_or(u64::MAX))
+        };
+        let name = uncut.path.file_name().unwrap_or_default().to_string_lossy();
+        let stem = name.strip_suffix(UNCUT).unwrap_or(&name);
+        let output = uncut.path.with_file_name(format!("{stem} highlight {number}.mp4"));
+        ffmpeg.trim(&uncut.path, &output, place(play.start), place(play.end))?;
+        let duration = ffmpeg.duration_ms(&output)?;
+        let undecided = play.mode == cs2::DEATHMATCH;
+        lock(&self.library).add_highlight(&output, &play.title(), duration, undecided)
+    }
+
+    fn note_highlight_problem(&self, e: &Error) {
+        log::warn!("could not save a highlight: {e}");
+        *lock(&self.highlight_problem) = Some(e.to_string());
+    }
+
+    /// The highlights from Deathmatch that the player hasn't kept or deleted yet.
+    pub fn undecided(&self) -> Vec<Recording> {
+        let mut list = self.recordings();
+        list.retain(|r| r.undecided);
+        list
+    }
+
+    pub fn keep_undecided(&self) -> Result<()> {
+        lock(&self.library).keep_undecided()
+    }
+
+    /// Deletes all of them that can be, and returns what was in the way of the others.
+    pub fn delete_undecided(&self) -> Result<()> {
+        self.undecided().iter().map(|r| self.delete(r.id)).fold(Ok(()), Result::and)
     }
 
     /// Starts a session, or ends the running one and returns it. Turns the recorder on if needed.
@@ -316,6 +514,10 @@ impl Controller {
             // The window may not have heard yet of what the recorder noted down here.
             new.started |= settings.started;
             new.wayland_token = settings.wayland_token.clone();
+            // These go together with the file in the game's folder, and have methods of their own.
+            new.cs2_highlights = settings.cs2_highlights;
+            new.cs2_told = settings.cs2_told;
+            new.cs2_secret = settings.cs2_secret.clone();
             if let Some(folder) = &new.recordings_dir {
                 if new.recordings_dir != settings.recordings_dir {
                     moving::check_writable(folder)?;
@@ -324,13 +526,39 @@ impl Controller {
             new.save(&self.data_dir.join("settings.json"))?;
             (std::mem::replace(&mut *settings, new.clone()), new)
         };
-        if new.storage_limit_gb != old.storage_limit_gb {
+        let limits = |s: &Settings| (s.storage_limit_gb, s.highlight_limit_gb);
+        if limits(&new) != limits(&old) {
             self.enforce_limit();
         }
         if new.recordings_dir != old.recordings_dir {
             self.find_recordings();
         }
         self.apply_settings()
+    }
+
+    /// Notes down that CS2 highlights are on or off.
+    pub fn set_cs2_highlights(&self, on: bool) -> Result<()> {
+        self.note(|s| s.cs2_highlights = Some(on))
+    }
+
+    /// Notes down that the player knows that the recorder turns on together with CS2.
+    pub fn set_cs2_told(&self) -> Result<()> {
+        self.note(|s| s.cs2_told = true)
+    }
+
+    pub fn set_cs2_secret(&self, secret: &str) -> Result<()> {
+        self.note(|s| s.cs2_secret = Some(secret.to_owned()))
+    }
+
+    /// Changes settings that the recorder doesn't care about. They stay as they were if they can't
+    /// be saved.
+    fn note(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let mut settings = lock(&self.settings);
+        let mut new = settings.clone();
+        change(&mut new);
+        new.save(&self.data_dir.join("settings.json"))?;
+        *settings = new;
+        Ok(())
     }
 
     pub fn microphones(&self) -> Result<Vec<Microphone>> {
@@ -354,6 +582,7 @@ impl Controller {
             })?;
         }
         progress(0.0);
+        self.wait_for_cuts(); // or they would stay behind in the old folder
         let list = self.outside(folder);
         let total = list.iter().map(|r| r.size_bytes).sum::<u64>().max(1);
         let (mut before, mut result) = (0, Moved::default());
@@ -547,9 +776,25 @@ impl Controller {
     }
 
     fn enforce_limit(&self) {
-        if let Some(limit) = self.settings().storage_limit_bytes() {
-            for id in lock(&self.library).enforce_limit(limit) {
+        let settings = self.settings();
+        let limits =
+            [(settings.storage_limit_bytes(), false), (settings.highlight_limit_bytes(), true)];
+        for (limit, highlights) in limits {
+            let Some(limit) = limit else { continue };
+            for id in lock(&self.library).enforce_limit(limit, highlights) {
                 let _ = fs::remove_file(self.thumbnail_path(id));
+            }
+        }
+    }
+
+    /// Deletes what a crash left of highlights that were being cut.
+    fn drop_unfinished_highlights(&self) {
+        let Ok(files) = fs::read_dir(self.recordings_dir()) else { return };
+        for path in files.filter_map(|f| Some(f.ok()?.path())) {
+            if is_unfinished_highlight(&path) {
+                if let Err(e) = fs::remove_file(&path) {
+                    log::warn!("could not delete {}: {e}", path.display());
+                }
             }
         }
     }
@@ -564,6 +809,18 @@ impl Controller {
             }
         }
     }
+}
+
+/// Follows the name of a file that highlights are cut from. The library doesn't list ".part" files.
+const UNCUT: &str = " uncut.part.mp4";
+
+/// Only for names that nobody but openclip gives: people keep files of their own in this folder.
+fn is_unfinished_highlight(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // As if it had been finished, to see whether it would have been openclip's.
+    let clip = |stem: &str| library::is_highlight(&path.with_file_name(format!("{stem}.mp4")));
+    name.strip_suffix(UNCUT).is_some_and(|stem| clip(&format!("{stem} highlight 1")))
+        || name.strip_suffix(".part.mp4").is_some_and(clip)
 }
 
 fn records_differently(a: &Settings, b: &Settings) -> bool {
@@ -604,6 +861,8 @@ mod tests {
         session: bool,
         files: u32,
         broken: Arc<AtomicBool>,
+        /// What every clip holds. Empty files would do for anything that isn't cut.
+        video: Option<PathBuf>,
         starts: Arc<Mutex<Vec<Settings>>>,
     }
 
@@ -630,9 +889,13 @@ mod tests {
             self.running = false;
             Ok(std::mem::take(&mut self.session).then(|| self.write("Session")))
         }
-        fn save_clip(&mut self) -> RecorderResult<PathBuf> {
+        fn save_clip(&mut self) -> RecorderResult<(PathBuf, Instant)> {
             if self.running {
-                Ok(self.write("Clip"))
+                let path = self.write("Clip");
+                if let Some(video) = &self.video {
+                    fs::copy(video, &path).unwrap();
+                }
+                Ok((path, Instant::now()))
             } else {
                 Err("the recorder is off".into())
             }
@@ -870,11 +1133,6 @@ mod tests {
         c.update_settings(before).unwrap();
         let reopen = || Controller::open(&dir.path().join("data"), dir.path()).unwrap();
         assert!(reopen().settings().started);
-
-        // From before this was kept track of: a library, but no word of it in the settings.
-        c.save_clip().unwrap();
-        std::fs::remove_file(dir.path().join("data/settings.json")).unwrap();
-        assert!(reopen().settings().started);
     }
 
     #[test]
@@ -1051,5 +1309,280 @@ mod tests {
         fs::write(&path, "").unwrap();
         assert!(matches!(c.keep(&path, Kind::Session), Err(Error::Empty)));
         assert!(!path.exists() && c.recordings().is_empty());
+    }
+
+    /// A recorder whose clips are 30 seconds long, with a keyframe every second.
+    fn filming() -> (TempDir, Controller, Arc<AtomicBool>) {
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("film.mp4");
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=30:s=64x64:r=10"])
+            .args(["-c:v", "mpeg4", "-g", "10"])
+            .arg(&film)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let fake = Fake { video: Some(film), ..Default::default() };
+        let broken = fake.broken.clone();
+        c.set_recorder(Box::new(fake));
+        (dir, c, broken)
+    }
+
+    /// A kill that happened this many seconds ago.
+    fn kill(ago: u64, mode: &str) -> Kill {
+        let at = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
+        Kill { at, map: "Mirage".into(), mode: mode.into() }
+    }
+
+    fn files(dir: &TempDir) -> Vec<String> {
+        let files = fs::read_dir(dir.path().join("videos")).into_iter().flatten();
+        let mut names: Vec<_> =
+            files.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn kills_become_highlights() {
+        let (dir, c, _) = filming();
+        c.start().unwrap();
+        c.add_kills(vec![kill(10, "competitive")]);
+        assert!(c.save_highlights().is_empty()); // there is time for more to happen
+        c.add_kills(vec![kill(9, "competitive")]);
+        assert!(files(&dir).is_empty());
+        lock(&c.plays).clear();
+
+        c.add_kills(vec![kill(22, "competitive"), kill(20, "competitive"), kill(10, "casual")]);
+        let made = c.save_highlights();
+        let titles: Vec<_> = made.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["2 kills on Mirage", "1 kill on Mirage"]);
+        // 5 seconds before to 4 after, and up to one more for the keyframe.
+        assert!((10_900..=12_200).contains(&made[0].duration_ms), "{}", made[0].duration_ms);
+        assert!((8_900..=10_200).contains(&made[1].duration_ms), "{}", made[1].duration_ms);
+        assert!(made.iter().all(|r| r.is_highlight() && !r.undecided && r.kind == Kind::Clip));
+        assert_eq!(
+            files(&dir),
+            [
+                "Clip 2026-01-01 00-00-01 highlight 1.mp4",
+                "Clip 2026-01-01 00-00-01 highlight 2.mp4"
+            ]
+        );
+        assert!(c.save_highlights().is_empty() && c.recordings().len() == 2);
+    }
+
+    #[test]
+    fn kills_are_ignored_while_nothing_is_recorded() {
+        let (dir, c, _) = filming();
+        c.add_kills(vec![kill(22, "competitive")]);
+        c.start().unwrap();
+        assert!(c.save_highlights().is_empty() && c.highlight_problem().is_none());
+        assert!(files(&dir).is_empty());
+    }
+
+    #[test]
+    fn stopping_and_restarting_save_what_there_is() {
+        let (_dir, c, _) = filming();
+        c.toggle_session().unwrap();
+        c.add_kills(vec![kill(2, "competitive")]);
+        assert_eq!(c.stop().unwrap().unwrap().kind, Kind::Session);
+        let highlight = c.recordings().into_iter().find(Recording::is_highlight).unwrap();
+        assert!((6_900..=8_200).contains(&highlight.duration_ms), "{}", highlight.duration_ms);
+
+        c.start().unwrap();
+        c.add_kills(vec![kill(2, "competitive")]);
+        c.update_settings(Settings { fps: 30, ..c.settings() }).unwrap();
+        assert!(c.status().buffering);
+        assert_eq!(c.recordings().iter().filter(|r| r.is_highlight()).count(), 2);
+    }
+
+    #[test]
+    fn a_recorder_that_broke_takes_its_kills_along() {
+        let (dir, c, broken) = filming();
+        c.start().unwrap();
+        c.add_kills(vec![kill(22, "competitive")]);
+        broken.store(true, SeqCst);
+        assert!(c.check_recorder().unwrap().running);
+        broken.store(false, SeqCst);
+        assert!(c.save_highlights().is_empty() && files(&dir).is_empty());
+        c.add_kills(vec![kill(22, "competitive")]);
+        assert_eq!(c.save_highlights().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_highlight_leaves_nothing_behind() {
+        let (dir, c, _) = filming();
+        let film = dir.path().join("film.mp4");
+        let good = fs::read(&film).unwrap();
+        c.start().unwrap();
+        for bad in ["", "not a video"] {
+            fs::write(&film, bad).unwrap();
+            c.add_kills(vec![kill(22, "competitive")]);
+            assert!(c.save_highlights().is_empty());
+            assert!(c.highlight_problem().is_some());
+            assert!(files(&dir).is_empty());
+        }
+        fs::write(&film, good).unwrap();
+        c.add_kills(vec![kill(22, "competitive")]);
+        assert_eq!(c.save_highlights().len(), 1);
+        assert!(c.highlight_problem().is_none());
+    }
+
+    #[test]
+    fn saving_a_clip_does_not_wait_for_a_cut() {
+        let (_dir, c, _) = filming();
+        c.start().unwrap();
+        let cutting = lock(&c.cutting);
+        c.save_clip().unwrap();
+        c.toggle_session().unwrap();
+        drop(cutting);
+        c.add_kills(vec![kill(22, "competitive")]);
+        assert_eq!(c.save_highlights().len(), 1);
+        assert!(c.status().session);
+    }
+
+    #[test]
+    fn stopping_and_moving_wait_for_a_cut() {
+        let (dir, c, _) = filming();
+        c.start().unwrap();
+        let (c, folder) = (Arc::new(c), dir.path().join("new"));
+        let waits = |f: Box<dyn FnOnce(&Controller) + Send>| {
+            let cutting = lock(&c.cutting);
+            let other = c.clone();
+            let thread = std::thread::spawn(move || f(&other));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!thread.is_finished());
+            drop(cutting);
+            thread.join().unwrap();
+        };
+        waits(Box::new(move |c| {
+            c.move_recordings(&folder, &Cancel::default(), |_| ()).unwrap();
+        }));
+        waits(Box::new(|c| {
+            c.stop().unwrap(); // the app closes right after this
+        }));
+    }
+
+    #[test]
+    fn a_kill_from_before_the_start_is_forgotten() {
+        let (dir, c, _) = filming();
+        c.start().unwrap();
+        c.stop().unwrap();
+        // It came in while the recorder was stopping.
+        lock(&c.plays).add([kill(22, "competitive")]);
+        c.start().unwrap();
+        assert!(c.save_highlights().is_empty() && files(&dir).is_empty());
+    }
+
+    #[test]
+    fn a_new_clip_length_counts_only_once_it_is_used() {
+        let (_dir, c, _) = filming();
+        c.toggle_session().unwrap();
+        c.update_settings(Settings { buffer_seconds: 300, ..c.settings() }).unwrap();
+        c.add_kills(vec![kill(22, "competitive")]);
+        assert_eq!(c.save_highlights().len(), 1);
+        c.toggle_session().unwrap();
+        c.add_kills(vec![kill(22, "competitive")]);
+        assert!(c.save_highlights().is_empty());
+    }
+
+    #[test]
+    fn deathmatch_waits_for_an_answer() {
+        let (dir, c, _) = filming();
+        c.start().unwrap();
+        c.add_kills(vec![kill(22, "competitive"), kill(21, "deathmatch")]);
+        c.save_highlights();
+        assert_eq!((c.recordings().len(), c.undecided().len()), (2, 1));
+        // They go along to another folder, and still wait there.
+        let new = dir.path().join("new");
+        assert_eq!(c.move_recordings(&new, &Cancel::default(), |_| ()).unwrap().moved, 2);
+        assert_eq!(c.undecided().len(), 1);
+        c.delete_undecided().unwrap();
+        assert_eq!(c.recordings().len(), 1);
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 1);
+
+        c.add_kills(vec![kill(22, "deathmatch")]);
+        c.save_highlights();
+        c.keep_undecided().unwrap();
+        assert!(c.undecided().is_empty() && c.recordings().len() == 2);
+    }
+
+    #[test]
+    fn highlights_do_not_make_the_recorder_start_by_itself() {
+        let (dir, c, _) = filming();
+        c.with_recorder(|r| c.launch(r)).unwrap(); // not by the player
+        c.add_kills(vec![kill(22, "competitive")]);
+        let highlight = c.save_highlights().remove(0);
+        c.trim(highlight.id, 0, 2_000).unwrap();
+        c.save_clip().unwrap();
+        drop(c);
+        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        assert_eq!(c.recordings().len(), 3);
+        assert_eq!(c.recordings().iter().filter(|r| r.is_highlight()).count(), 1);
+        assert!(!c.settings().starts_by_itself());
+    }
+
+    #[test]
+    fn a_smaller_highlight_limit_applies_at_once() {
+        let (dir, c, _) = controller();
+        let videos = dir.path().join("videos");
+        fs::create_dir_all(&videos).unwrap();
+        for n in 1..=3 {
+            let path = videos.join(format!("Clip 2026-01-01 00-00-00 highlight {n}.mp4"));
+            fs::write(&path, "x").unwrap();
+            let mut library = lock(&c.library);
+            library.add_highlight(&path, "1 kill", 1_000, false).unwrap();
+        }
+        c.start().unwrap();
+        c.save_clip().unwrap();
+        lock(&c.library).pretend_size(600_000_000);
+        c.change_settings(changes(r#"{"highlight_limit_gb":1}"#)).unwrap();
+        assert_eq!(c.recordings().iter().filter(|r| r.is_highlight()).count(), 1);
+        assert_eq!(c.recordings().len(), 2);
+    }
+
+    #[test]
+    fn the_window_cannot_change_what_belongs_to_the_game() {
+        let (dir, c, _) = controller();
+        c.set_cs2_highlights(false).unwrap();
+        c.set_cs2_secret("mine").unwrap();
+        let change = r#"{"cs2_highlights":true,"cs2_told":true,"cs2_secret":"x","fps":30}"#;
+        c.change_settings(changes(change)).unwrap();
+        c.update_settings(Settings::default()).unwrap();
+        let read = |s: Settings| (s.cs2_highlights, s.cs2_told, s.cs2_secret);
+        assert_eq!(read(c.settings()), (Some(false), false, Some("mine".into())));
+        c.set_cs2_told().unwrap();
+        let again = Controller::open(&dir.path().join("data"), dir.path()).unwrap();
+        assert_eq!(read(again.settings()), (Some(false), true, Some("mine".into())));
+    }
+
+    #[test]
+    fn a_crash_while_cutting_leaves_nothing_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = dir.path().join("videos");
+        fs::create_dir_all(&videos).unwrap();
+        let (ours, theirs) = (
+            [
+                "Clip 2026-01-01 00-00-01 uncut.part.mp4",
+                "Clip 2026-01-01 00-00-01 highlight 2.part.mp4",
+            ],
+            [
+                "Clip 2026-01-01 00-00-01 trim 1.part.mp4",
+                "Clip 2026-01-01 00-00-01.part.mp4",
+                "My match uncut.part.mp4",
+                "highlight 1.part.mp4",
+                "notes.txt",
+            ],
+        );
+        for name in ours.iter().chain(&theirs) {
+            fs::write(videos.join(name), "x").unwrap();
+        }
+        Controller::open(&dir.path().join("data"), &videos).unwrap();
+        for name in ours {
+            assert!(!videos.join(name).exists(), "{name}");
+        }
+        for name in theirs {
+            assert!(videos.join(name).exists(), "{name}");
+        }
     }
 }

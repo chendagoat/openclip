@@ -1,6 +1,8 @@
 //! Everything openclip does that needs neither OBS nor a window.
 
 pub mod controller;
+pub mod cs2;
+pub mod highlights;
 pub mod library;
 pub mod media;
 mod moving;

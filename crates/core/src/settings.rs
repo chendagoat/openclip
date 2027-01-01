@@ -45,6 +45,14 @@ pub struct Settings {
     pub started: bool,
     /// The tour has been shown, so it doesn't open by itself again.
     pub toured: bool,
+    /// Save every kill in CS2. `None` until the player or openclip has decided.
+    pub cs2_highlights: Option<bool>,
+    /// The player knows that the recorder turns on together with CS2.
+    pub cs2_told: bool,
+    /// Shows that a report comes from the game and not from another program.
+    pub cs2_secret: Option<String>,
+    /// For highlights alone; `storage_limit_gb` is for everything else. 0 means no limit.
+    pub highlight_limit_gb: u32,
     /// Lets Wayland reuse the screen picked last time instead of asking again.
     pub wayland_token: Option<String>,
 }
@@ -68,6 +76,10 @@ impl Default for Settings {
             check_updates: true,
             started: false,
             toured: false,
+            cs2_highlights: None,
+            cs2_told: false,
+            cs2_secret: None,
+            highlight_limit_gb: 10,
             wayland_token: None,
         }
     }
@@ -107,8 +119,16 @@ impl Settings {
     }
 
     pub fn storage_limit_bytes(&self) -> Option<u64> {
-        (self.storage_limit_gb > 0).then(|| u64::from(self.storage_limit_gb) * 1_000_000_000)
+        bytes(self.storage_limit_gb)
     }
+
+    pub fn highlight_limit_bytes(&self) -> Option<u64> {
+        bytes(self.highlight_limit_gb)
+    }
+}
+
+fn bytes(limit_gb: u32) -> Option<u64> {
+    (limit_gb > 0).then(|| u64::from(limit_gb) * 1_000_000_000)
 }
 
 #[cfg(test)]
@@ -139,6 +159,7 @@ mod tests {
         std::fs::write(&path, r#"{"buffer_seconds": 45, "from_the_future": 1}"#).unwrap();
         let s = Settings::load(&path).unwrap();
         assert_eq!((s.buffer_seconds, s.fps), (45, 60));
+        assert_eq!((s.cs2_highlights, s.cs2_told, s.highlight_limit_gb), (None, false, 10));
     }
 
     #[test]
@@ -181,5 +202,8 @@ mod tests {
         assert_eq!(s.storage_limit_bytes(), Some(50_000_000_000));
         s.storage_limit_gb = 0;
         assert_eq!(s.storage_limit_bytes(), None);
+        assert_eq!(s.highlight_limit_bytes(), Some(10_000_000_000));
+        s.highlight_limit_gb = 0;
+        assert_eq!(s.highlight_limit_bytes(), None);
     }
 }
