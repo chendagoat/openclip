@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # A branch without a pull request is listed here while it needs the checks of every system.
+    branches: [main, storage-warning]
   pull_request:
 
 permissions:
@@ -147,7 +148,7 @@ jobs:
         arch: [arm64, x86_64]
     # Trying the Apple silicon app takes an Apple silicon Mac, and GitHub often has none free. Only
     # building it works on an Intel one too, so a release doesn't have to wait.
-    runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-latest' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && github.ref != 'refs/heads/main' && 'macos-latest' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -177,19 +178,19 @@ jobs:
         with: { name: 'openclip-mac-${{ matrix.arch }}', path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
       # Pull requests are where the Mac app is tested. On main there is only the release to build.
       - name: Install the app and save a clip
-        if: github.event_name == 'pull_request'
+        if: github.ref != 'refs/heads/main'
         run: |
           hdiutil attach -nobrowse -mountpoint /tmp/openclip target/release/bundle/dmg/*.dmg
           ditto /tmp/openclip/openclip.app /Applications/openclip.app
           hdiutil detach /tmp/openclip
           ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip
       - run: cargo test --workspace --release --locked --no-fail-fast
-        if: github.event_name == 'pull_request'
+        if: github.ref != 'refs/heads/main'
         env:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
       - name: Replace an app the way an update does
-        if: github.event_name == 'pull_request'
+        if: github.ref != 'refs/heads/main'
         run: |
           export OPENCLIP_DMG=$(echo "$PWD"/target/release/bundle/dmg/*.dmg)
           cargo test -p openclip --release --locked -- --ignored replaces_a_real_mac_app
