@@ -5,11 +5,7 @@ use crate::{
     media_server::MediaServer,
     presence, saved, tray, update,
 };
-use openclip_core::{
-    controller::{Controller, RoomAsked},
-    library::Recording,
-    shrink::Cancel,
-};
+use openclip_core::{controller::Controller, library::Recording, shrink::Cancel};
 use openclip_engine::{ObsRecorder, RecorderConfig};
 use serde::Serialize;
 use std::{
@@ -329,8 +325,7 @@ fn watch_drive(app: &AppHandle) {
         // This one looks at every recording, and nothing would come of it during a game.
         look = look.wrapping_add(1);
         if !busy && look % 6 == 1 {
-            now.room = !controller.settings().room_asked
-                && controller.asks_for_room() != RoomAsked::default();
+            now.room = controller.asks_by_itself();
         }
         if opens_for(now, &mut told, busy) {
             changed(app);

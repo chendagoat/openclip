@@ -12,7 +12,7 @@ nobody was ever asked about. Once clips can go to a cloud, the limit must never 
   Its button opens the library with the largest recordings first.
 - **First deletion at a limit.** openclip asks "Make room by deleting the oldest?" and keeps everything until
   the player says yes, even over the limit. People who already use openclip are asked too. It asks by itself
-  once. After "Not now" a line in the window stays, with a button that asks again.
+  once for each limit, and again if that limit changes or its yes is lost. After "Not now" a line in the window stays, with a button that asks again.
 - Lowering a limit and confirming what that deletes is a yes as well, for that limit only.
 - **Never over a game.** Messages wait until no game is open and nothing is fullscreen. Games in a
   window, and any game off Windows, are only noticed if openclip makes highlights of them.
@@ -27,10 +27,14 @@ nobody was ever asked about. Once clips can go to a cloud, the limit must never 
   limit deletes nothing.
 - The window can't set the yes through the general settings call.
 - A yes ends when the limits are lost, or when a folder with older recordings is chosen. It was meant for others.
+- It also ends when that limit is lowered without a confirmation. openclip then saw nothing to delete, but there
+  may be recordings on a drive that isn't plugged in.
 - Nobody is asked about highlights while some still wait to be kept or deleted, because those would go first.
 - A limit and its yes are saved together. Otherwise a yes could apply to the old limit.
 - While the library is damaged, the limits are lost or videos are still being looked for, nobody is asked for
-  the yes: the message about that comes first.
+  the yes, and none counts: the message about that comes first.
+- The drive warning also comes if the recorder already says that the next clip may not fit. Otherwise the window
+  would open with nothing to read.
 
 **The catch, accepted:** someone who ignores the question can fill the drive, and then no clip can be saved.
 

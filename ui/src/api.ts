@@ -58,7 +58,8 @@ export interface Settings {
   readonly storage_limit_deletes: boolean;
   readonly highlight_limit_deletes: boolean;
   /** That question was put off, so it doesn't come by itself. */
-  readonly room_asked: boolean;
+  readonly storage_room_asked: boolean;
+  readonly highlight_room_asked: boolean;
   /** Say so when less than this is free on the drive. */
   space_warning: boolean;
   space_warning_gb: number;
@@ -206,7 +207,7 @@ export const api = {
     invoke<Amount>("would_delete", { limitGb, highlights }),
   /** Lets the limits delete the oldest, now and from now on. */
   makeRoom: (storage: boolean, highlights: boolean) => invoke("make_room", { storage, highlights }),
-  putOffRoom: () => invoke("put_off_room"),
+  putOffRoom: (storage: boolean, highlights: boolean) => invoke("put_off_room", { storage, highlights }),
   /** Sets a limit that the player has agreed to, with what it deletes. */
   agreeToLimit: (limitGb: number, highlights: boolean) =>
     invoke("agree_to_limit", { limitGb, highlights }),

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Settings, Snapshot } from "./api";
-import { around, discord, driveWarning, effects, folderEffect, forProcessor, highlightDelay, highlightLimit, lighter, lost, movedMessage, roomQuestion, spoken, warnings } from "./effects";
+import { around, discord, driveWarning, effects, folderEffect, forProcessor, highlightDelay, highlightLimit, lighter, lost, movedMessage, roomAsksItself, roomQuestion, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -125,13 +125,32 @@ test("asks about exactly what would go", () => {
 });
 
 test("says so once about a drive that is almost full", () => {
-  const say = (drive_low: number | null, little_space: number | null = null) =>
-    driveWarning({ drive_low, settings, status: { condition: { little_space } } } as Snapshot);
+  const say = (drive_low: number | null, buffer_seconds = 30) =>
+    driveWarning({ drive_low, settings: { ...settings, buffer_seconds } } as Snapshot);
   expect(say(null)).toBeUndefined();
   expect(say(7.5e9)!.text).toContain("7.5 GB is left, enough for about 100 clips");
   expect(say(8e7)!.text).toContain("enough for about 1 clip.");
   expect(say(0)!.text).toContain("Less than 100 MB is left");
-  expect(say(5e8, 5e8)).toBeUndefined(); // the last warning says it already
+  expect(say(5e8, 600)!.text).toContain("too little for a clip.");
+});
+
+test("asks about room once for each limit", () => {
+  const over = { count: 2, bytes: 1e9 };
+  const asks = (storage_room_asked: boolean, highlight_room_asked: boolean, put = {}, highlights = over) =>
+    roomAsksItself(
+      {
+        room: { storage: over, highlights },
+        settings: { ...settings, highlight_limit_gb: 10, storage_room_asked, highlight_room_asked },
+      } as Snapshot,
+      put,
+    );
+  expect(asks(false, false)).toBe(true);
+  expect(asks(true, false)).toBe(true); // "Not now" was about the clips
+  expect(asks(true, false, {}, { count: 0, bytes: 0 })).toBe(false);
+  expect(asks(true, true)).toBe(false);
+  // It couldn't be noted down, as on a full drive.
+  expect(asks(false, false, { storage: 50, highlights: 10 })).toBe(false);
+  expect(asks(false, false, { storage: 100, highlights: 10 })).toBe(true); // another limit since
 });
 
 test("says what a Discord copy will look like", () => {

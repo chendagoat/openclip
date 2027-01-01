@@ -5,7 +5,7 @@
   import { byDay, displayTitle, duration, largestFirst, size } from "./format";
   import { find, gamesIn } from "./find";
   import { offered } from "./games";
-  import { discord, driveWarning, lost, roomQuestion, spoken, warnings } from "./effects";
+  import { discord, driveWarning, lost, roomAsksItself, roomQuestion, type PutOff, spoken, warnings } from "./effects";
   import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
   import CloudPage from "./CloudPage.svelte";
@@ -53,7 +53,8 @@
   /** The right-click menu of a recording. */
   let menu = $state.raw<{ id: number; x: number; y: number }>();
   /** What the player put off until the window is next opened. */
-  let later = $state({ notice: false, offer: false, highlights: false, room: false, drive: false });
+  let later = $state({ notice: false, offer: false, highlights: false, drive: false });
+  let putOff = $state.raw<PutOff>({});
   /** The player wants to answer now whether the limits may delete. */
   let deciding = $state(false);
   let largest = $state(false);
@@ -105,7 +106,9 @@
   const crowded = $derived(snap && roomQuestion(snap));
   const filling = $derived(snap && driveWarning(snap));
   $effect(() => {
-    if (!crowded) later.room = deciding = false;
+    if (crowded) return;
+    deciding = false;
+    putOff = {};
   });
   $effect(() => {
     if (!snap?.drive_warning) later.drive = false; // it may fill up again
@@ -128,9 +131,16 @@
 
   // Both are put away first: on a full drive, noting it down can fail.
   async function putOffRoom() {
-    later.room = true;
     deciding = false;
-    if (!snap?.settings.room_asked) await attempt(api.putOffRoom);
+    if (!snap) return;
+    const { room, settings: s } = snap;
+    const [storage, highlights] = [room.storage.count > 0, room.highlights.count > 0];
+    putOff = {
+      storage: storage ? s.storage_limit_gb : putOff.storage,
+      highlights: highlights ? s.highlight_limit_gb : putOff.highlights,
+    };
+    if ((storage && !s.storage_room_asked) || (highlights && !s.highlight_room_asked))
+      await attempt(() => api.putOffRoom(storage, highlights));
   }
   async function closeDriveWarning() {
     later.drive = true;
@@ -639,7 +649,7 @@
       onanswered={() => closeAfterGame(false)}
       onlater={() => closeAfterGame(true)}
     />
-  {:else if crowded && (deciding || (!snap.settings.room_asked && !later.room && !playing))}
+  {:else if crowded && (deciding || (!playing && roomAsksItself(snap, putOff)))}
     <RoomQuestion
       {...crowded}
       storage={snap.room.storage.count > 0}

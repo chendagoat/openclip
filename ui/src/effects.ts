@@ -197,13 +197,21 @@ export function roomQuestion({ room, settings: s }: Pick<Snapshot, "room" | "set
   };
 }
 
-/** What to say about a drive that is almost full, unless the warning about the next clip says it. */
-export function driveWarning({ drive_low, settings: s, status }: Pick<Snapshot, "drive_low" | "settings" | "status">) {
-  if (drive_low === null || status.condition.little_space !== null) return;
+/** The limits that the player said "Not now" about in this window, at what they were then. */
+export type PutOff = { storage?: number; highlights?: number };
+
+/** Whether that question comes by itself: once for each limit, unless it changes. */
+export const roomAsksItself = ({ room, settings: s }: Pick<Snapshot, "room" | "settings">, put: PutOff) =>
+  (room.storage.count > 0 && !s.storage_room_asked && put.storage !== s.storage_limit_gb) ||
+  (room.highlights.count > 0 && !s.highlight_room_asked && put.highlights !== s.highlight_limit_gb);
+
+/** What to say about a drive that is almost full. */
+export function driveWarning({ drive_low, settings: s }: Pick<Snapshot, "drive_low" | "settings">) {
+  if (drive_low === null) return;
   const clips = Math.floor(drive_low / bytesFor(s.buffer_seconds, s));
   return {
     strong: "Your recordings drive is getting full.",
-    text: `${drive_low ? `About ${size(drive_low)} is left, enough for about ${clips} clip${clips === 1 ? "" : "s"}.` : "Less than 100 MB is left."} Once it's full, nothing more can be saved.`,
+    text: `${drive_low ? `About ${size(drive_low)} is left, ${clips ? `enough for about ${clips} clip${clips === 1 ? "" : "s"}` : "too little for a clip"}.` : "Less than 100 MB is left."} Once it's full, nothing more can be saved.`,
   };
 }
 

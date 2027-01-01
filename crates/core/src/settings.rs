@@ -51,7 +51,8 @@ pub struct Settings {
     /// The same for [`Self::highlight_limit_gb`].
     pub highlight_limit_deletes: bool,
     /// The player has put off that question, so it doesn't come by itself again.
-    pub room_asked: bool,
+    pub storage_room_asked: bool,
+    pub highlight_room_asked: bool,
     /// Say so when the drive that recordings go to is almost full.
     pub space_warning: bool,
     /// What has to be free on it for that not to happen.
@@ -112,7 +113,8 @@ impl Default for Settings {
             limits_lost: false,
             storage_limit_deletes: false,
             highlight_limit_deletes: false,
-            room_asked: false,
+            storage_room_asked: false,
+            highlight_room_asked: false,
             space_warning: true,
             space_warning_gb: 10,
             space_warned: false,
@@ -178,6 +180,7 @@ impl Settings {
     pub(crate) fn lose_limits(&mut self) {
         self.limits_lost = true;
         (self.storage_limit_deletes, self.highlight_limit_deletes) = (false, false);
+        (self.storage_room_asked, self.highlight_room_asked) = (false, false);
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

@@ -220,8 +220,8 @@ pub fn make_room(app: AppHandle, storage: bool, highlights: bool) -> Reply<()> {
 
 /// The player doesn't want to decide about that now.
 #[tauri::command(async)]
-pub fn put_off_room(app: AppHandle) -> Reply<()> {
-    edit(&app, |s| s.controller.put_off_room())
+pub fn put_off_room(app: AppHandle, storage: bool, highlights: bool) -> Reply<()> {
+    edit(&app, |s| s.controller.put_off_room(storage, highlights))
 }
 
 /// Sets a limit after the player was shown what it deletes.
