@@ -308,7 +308,9 @@ impl ObsRecorder {
         self.last_clip = Some(asked);
         // Long clips take a while on a hard drive, which writes at least 20 MB a second.
         let patience = Duration::from_secs(30 + self.config.settings.clip_bytes() / 20_000_000);
-        Ok((self.replay.save_buffer_with_timeout(patience)?.into(), asked))
+        let clip = self.replay.save_buffer_with_timeout(patience)?.into();
+        log::info!("OBS took {:.1} s to save", asked.elapsed().as_secs_f32());
+        Ok((clip, asked))
     }
 
     pub fn start_session(&mut self) -> Result<()> {
