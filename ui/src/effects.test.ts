@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Settings, Snapshot } from "./api";
-import { around, discord, driveWarning, effects, folderEffect, highlightDelay, highlightLimit, lighter, lost, movedMessage, roomQuestion, spoken, warnings } from "./effects";
+import { around, discord, driveWarning, effects, folderEffect, forProcessor, highlightDelay, highlightLimit, lighter, lost, movedMessage, roomQuestion, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -9,6 +9,16 @@ const settings = {
   game_audio: true,
   microphone: false,
 } as Settings;
+
+test("says when the processor records, and mentions drivers only where they can help", () => {
+  expect(forProcessor("h264_texture_amf")).toBeUndefined();
+  expect(forProcessor(null)).toBeUndefined();
+  expect(forProcessor("com.apple.videotoolbox.videoencoder.ave.avc")).toBeUndefined();
+  expect(forProcessor("obs_x264")).toContain("driver");
+  const mac = forProcessor("com.apple.videotoolbox.videoencoder.h264");
+  expect(mac).toContain("Record lighter");
+  expect(mac).not.toContain("driver");
+});
 
 test("lengths in words", () => {
   expect(spoken(30)).toBe("30 seconds");

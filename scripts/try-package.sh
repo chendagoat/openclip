@@ -38,7 +38,12 @@ for thread in report["threads"]:
 }
 
 ok() { echo "ok: $1"; }
-fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; crash; kill -- "-$pid" 2>/dev/null || true; exit 1; }
+# GitHub shows this next to the failed step, also to people who can't open the log.
+announce() {
+  { echo "FAILED: $1"; grep openclip "$log" | tail -n 25; echo '-- the end of the log:'; tail -n 15 "$log"; } | LC_ALL=C sed 's/%/%25/g' | LC_ALL=C awk '{ printf "%s%%0A", $0 }' | LC_ALL=C sed 's/^/::error::/'
+  echo
+}
+fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; announce "$1" || true; crash; kill -- "-$pid" 2>/dev/null || true; exit 1; }
 # In a group of its own, because an AppImage is a program that starts another.
 set -m
 start() { "$openclip" >"$log" 2>&1 & pid=$!; }
@@ -150,7 +155,10 @@ if [ "$expected" = 2 ]; then
   cs2 1
 fi
 highlights() { find "$clips" -name '*highlight [0-9].mp4' 2>/dev/null | wc -l | tr -d ' '; }
-for _ in $(seq 40); do
+# openclip waits 4 seconds for the moment to end, gives OBS 31 to save, and then cuts. A build server
+# without a graphics card can need most of that.
+began=$SECONDS
+for _ in $(seq 75); do
   if [ "$(highlights)" = "$expected" ]; then break; fi
   sleep 1
 done
@@ -159,6 +167,7 @@ sleep 3
 grep -q 'Completed Stereo Madness' "$data/library.json" || fail 'the highlight of a level has its name'
 [ "$expected" = 1 ] || grep -q '1 kill on Mirage' "$data/library.json" || fail 'the highlight of a kill has its name'
 ok 'the recorder turned on with the game, and saved its highlights'
+echo "::notice::The highlight took $((SECONDS - began)) s: $(grep -o 'OBS took .*' "$log" | tr '\n' ' ')"
 stop
 "$openclip" --forget-games
 if [ -e "$address" ] || [ -e "$geode/mods/chendagoat.openclip.geode" ] || [ -e "$cfg/gamestate_integration_openclip.cfg" ]; then

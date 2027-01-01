@@ -10,7 +10,7 @@ This update is for **Windows, Mac and Linux**.
 - **Search in Settings.** Type what you're looking for, such as “fps” or “microphone”.
 - **Copies for Discord are 20 MB now,** which everyone can send. Pick 10 MB from the menu beside it if you want them smaller.
 - **Quicker with a big library.** Searching no longer hangs while you type, and after you reinstall openclip, it opens before it has looked through all your videos.
-- **Your favorites stay safe.** If the list of your recordings is ever damaged, for example by a power cut, openclip brings back the stars it can still read, and deletes nothing to make room until you have checked them.
+- **Your favorites stay safe.** If the list of your recordings or your settings are ever damaged or lost, for example by a power cut, openclip brings back what it can still read, and deletes nothing to make room until you have checked it.
 - **Fixed:** after you turned the recorder off in one game, it stayed off in the next one too. And openclip finds a game that you moved to another Steam library.
 
 **Good to know:** for Geometry Dash, openclip adds a small mod of its own, which only tells openclip on your computer what you completed. It goes when you turn it off under **Games**. Nobody has played Geometry Dash with openclip yet, nor CS2 on Linux, nor anything on a Mac, so please [tell us how it went](https://github.com/chendagoat/openclip/issues).
