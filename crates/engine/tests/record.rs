@@ -44,8 +44,10 @@ fn see_real_pixels() {
     assert_ne!(unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2) }, 0);
 }
 
-/// The longest time between two frames, in seconds.
-fn longest_gap(path: &Path) -> f64 {
+/// The longest and the shortest time between two frames that follow each other, in seconds.
+/// Editors only keep picture and sound together if all of them are the same.
+fn frame_times(path: &Path) -> (f64, f64) {
+    // Not ffprobe, which openclip doesn't ship.
     let out = Command::new("ffmpeg")
         .args(["-loglevel", "error", "-i"])
         .arg(path)
@@ -53,34 +55,18 @@ fn longest_gap(path: &Path) -> f64 {
         .output()
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    // "#tb 0: 1/15360", and then a line for each frame: stream, decoding time, and so on.
+    // "#tb 0: 1/15360", and then a line for each frame: stream, decoding time, time, and so on.
     let unit = text.lines().find_map(|l| l.strip_prefix("#tb 0: 1/")).unwrap();
-    let times = text.lines().filter(|l| !l.starts_with('#'));
-    let times: Vec<i64> =
-        times.map(|l| l.split(',').nth(1).unwrap().trim().parse().unwrap()).collect();
-    assert!(times.len() > 1);
-    let gap = times.windows(2).map(|t| t[1] - t[0]).max().unwrap();
-    gap as f64 / unit.trim().parse::<f64>().unwrap()
-}
-
-/// The longest and the shortest time between two frames that follow each other, in seconds.
-/// Editors only keep picture and sound together if all of them are the same.
-fn frame_times(path: &Path) -> (f64, f64) {
-    let out = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time"])
-        .args(["-of", "csv=p=0"])
-        .arg(path)
-        .output()
-        .unwrap();
-    let text = String::from_utf8(out.stdout).unwrap();
-    let time = |line: &str| line.trim_end_matches(',').trim().parse::<f64>().ok();
-    let mut times: Vec<f64> = text.lines().filter_map(time).collect();
-    times.sort_by(f64::total_cmp);
+    let unit: f64 = unit.trim().parse().unwrap();
+    let frames = text.lines().filter(|l| !l.starts_with('#'));
+    let time = |line: &str| line.split(',').nth(2).unwrap().trim().parse::<i64>().unwrap();
+    let mut times: Vec<i64> = frames.map(time).collect();
+    times.sort_unstable();
     assert!(times.len() > 30);
     // Frames are encoded slightly out of order, so the last one can be there without the two that
     // should have come before it.
     times.truncate(times.len() - 4);
-    let gaps = || times.windows(2).map(|t| t[1] - t[0]);
+    let gaps = || times.windows(2).map(|t| (t[1] - t[0]) as f64 / unit);
     (gaps().fold(0.0, f64::max), gaps().fold(1.0, f64::min))
 }
 
@@ -133,7 +119,7 @@ fn records_clips_and_sessions() {
     let session = rec.stop_session().unwrap();
     let ms = ff.duration_ms(&session).unwrap();
     assert!((8_000..=14_000).contains(&ms), "session is {ms} ms");
-    let gap = longest_gap(&session);
+    let (gap, _) = frame_times(&session);
     assert!(gap < 0.5, "saving clips left a gap of {gap} s in the session");
     assert!(brightest(&session) > 100, "session is black (is the screen on?)");
     assert_intact(&session);
