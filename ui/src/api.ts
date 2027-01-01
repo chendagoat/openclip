@@ -123,6 +123,8 @@ export interface Snapshot {
   undecided: Amount;
   /** Favorites may have lost their star, and nothing is deleted until the player has read that. */
   library_damaged: boolean;
+  /** Videos may still be missing from the library, because openclip just started. */
+  searching: boolean;
   /** The games that openclip knows and that run on this system. */
   games: Connection[];
   /** Whether openclip can show itself on Discord. */

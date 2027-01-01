@@ -15,7 +15,10 @@ use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Mutex, MutexGuard, PoisonError, TryLockError,
+    },
     time::{Duration, Instant},
 };
 
@@ -140,6 +143,8 @@ pub struct Controller {
     status: Mutex<Status>,
     settings: Mutex<Settings>,
     library: Mutex<Library>,
+    /// Whether every video that was there at the start is in the library. See [`Self::search_first`].
+    searched: AtomicBool,
     /// The settings the recorder was last started with.
     recording_with: Mutex<Settings>,
     /// What the recorder remembers begins here at the earliest.
@@ -206,6 +211,7 @@ impl Controller {
             session_game: Mutex::default(),
             settings: Mutex::new(settings),
             library: Mutex::new(Library::open(&data_dir.join("library.json"))?),
+            searched: AtomicBool::default(),
             making_thumbnail: Mutex::default(),
             taking_sound: Mutex::default(),
             exporting: Mutex::default(),
@@ -873,8 +879,17 @@ impl Controller {
         lock(&self.library).is_damaged()
     }
 
-    /// The player has read that. The limits apply again from the next recording on.
+    /// Whether videos may still be missing from the library, because openclip just started.
+    pub fn is_searching(&self) -> bool {
+        !self.searched.load(SeqCst)
+    }
+
+    /// The player has read that. The limits apply again from the next recording on. Not before every
+    /// video is listed, because a favorite that turns up later would have no star.
     pub fn accept_library(&self) -> Result<()> {
+        if self.is_searching() {
+            return Err(Error::Searching);
+        }
         lock(&self.library).accept()
     }
 
@@ -1262,7 +1277,13 @@ impl Controller {
         })
     }
 
-    pub fn adopt(&self, files: Vec<PathBuf>) {
+    /// Lists what [`Self::unlisted`] found at the start.
+    pub fn search_first(&self, files: Vec<PathBuf>) {
+        self.adopt(files);
+        self.searched.store(true, SeqCst);
+    }
+
+    fn adopt(&self, files: Vec<PathBuf>) {
         let Some(ffmpeg) = &self.ffmpeg else { return };
         for path in files {
             // Files that can't be played stay out. Looking takes a while, so the library isn't
@@ -1420,16 +1441,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::highlights::{Around, What};
-    use std::sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
-        Arc,
-    };
+    use std::sync::Arc;
     use tempfile::TempDir;
 
     /// Opens it and finds what isn't listed, as the app does.
     fn open(data_dir: &Path, recordings_dir: &Path) -> Result<Controller> {
         let c = Controller::open(data_dir, recordings_dir)?;
-        c.adopt(c.unlisted());
+        c.search_first(c.unlisted());
         Ok(c)
     }
 
@@ -2435,6 +2453,23 @@ mod tests {
         let c = reopen(&dir);
         assert!(c.recordings().iter().all(|r| r.duration_ms > 29_000));
         assert_eq!(c.recordings().iter().filter(|r| r.favorite).count(), 1);
+    }
+
+    #[test]
+    fn nobody_can_go_on_before_every_video_is_listed_again() {
+        let (dir, _) = damaged(|_| "{not json".into());
+        let (data, videos) = (dir.path().join("data"), dir.path().join("videos"));
+        let c = Controller::open(&data, &videos).unwrap();
+        assert!(c.recordings().is_empty(), "the search is still to come");
+        let found = c.unlisted();
+        // Looking through the folder for another reason doesn't count.
+        c.find_recordings();
+        assert!(c.is_searching() && c.accept_library().is_err());
+        assert!(c.library_damaged());
+        c.search_first(found);
+        assert_eq!(c.recordings().len(), 3);
+        c.accept_library().unwrap();
+        assert!(!c.library_damaged());
     }
 
     #[test]

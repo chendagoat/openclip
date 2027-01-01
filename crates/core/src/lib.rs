@@ -36,6 +36,8 @@ pub enum Error {
     Full { needed: u64, free: u64 },
     #[error("openclip is still saving or moving videos; try again in a moment")]
     Busy,
+    #[error("openclip is still finding your videos; try again in a moment")]
+    Searching,
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]

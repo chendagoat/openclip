@@ -158,13 +158,11 @@ pub fn run() {
             std::thread::spawn(move || {
                 // Before anything records, so that no unfinished file is among them.
                 let unlisted = handle.state::<AppState>().controller.unlisted();
-                if !unlisted.is_empty() {
-                    let handle = handle.clone();
-                    std::thread::spawn(move || {
-                        handle.state::<AppState>().controller.adopt(unlisted);
-                        changed(&handle);
-                    });
-                }
+                let app = handle.clone();
+                std::thread::spawn(move || {
+                    app.state::<AppState>().controller.search_first(unlisted);
+                    changed(&app);
+                });
                 load_engine(&handle);
                 watch_recorder(&handle);
             });

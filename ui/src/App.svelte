@@ -353,8 +353,8 @@
           <strong>The list of your recordings was damaged.</strong>
           Your videos are still here, but some may have lost their name or their star. Star your favorites
           again before you continue. Until then, openclip deletes nothing to make room.
-          <button class="button" onclick={() => attempt(api.acceptLibrary)}>
-            My favorites have their star, continue
+          <button class="button" disabled={snap.searching} onclick={() => attempt(api.acceptLibrary)}>
+            {snap.searching ? "Finding your videos…" : "My favorites have their star, continue"}
           </button>
         </div>
       {/if}

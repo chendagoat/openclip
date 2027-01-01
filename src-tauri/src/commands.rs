@@ -49,6 +49,8 @@ pub struct Snapshot {
     undecided: Amount,
     /// Favorites may have lost their star, and nothing is deleted until the player has read that.
     library_damaged: bool,
+    /// Videos may still be missing from the library, because openclip just started.
+    searching: bool,
     /// The games that openclip knows and that run on this system.
     games: Vec<Connection>,
     media_url: String,
@@ -102,6 +104,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         highlight_bytes,
         undecided,
         library_damaged: c.library_damaged(),
+        searching: c.is_searching(),
         games: state.games.connections(),
         recordings,
         media_url: state.media.url().to_owned(),
