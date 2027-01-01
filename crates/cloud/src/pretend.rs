@@ -12,8 +12,15 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex, MutexGuard,
+    },
+    time::Duration,
 };
+
+/// Much longer than openclip waits in the tests.
+const LONG: Duration = Duration::from_secs(8);
 
 const STEP: usize = 256 * 1024;
 
@@ -26,6 +33,10 @@ pub enum Fault {
     Status(u16, &'static str),
     /// Google forgets the upload.
     Forget,
+    /// The line is there, but nothing moves on it after this many bytes.
+    Silent(usize),
+    /// Nothing of it is kept.
+    Ignore,
 }
 
 #[derive(Default, Clone)]
@@ -47,7 +58,13 @@ pub struct State {
     pub begun: usize,
     pub came_in: usize,
     pub withdrawn: bool,
+    pub silent_token: bool,
+    pub silent_download: bool,
+    /// How many parts came in, and whether the program should stop at the next one.
+    pub parts: usize,
+    pub stop: Option<Arc<AtomicBool>>,
     pub page: usize,
+    pub account: String,
     challenge: String,
     tokens: usize,
     ids: usize,
@@ -71,8 +88,14 @@ impl Google {
     pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let google =
-            Self { address, state: Arc::new(Mutex::new(State { page: 1000, ..State::default() })) };
+        let google = Self {
+            address,
+            state: Arc::new(Mutex::new(State {
+                page: 1000,
+                account: "me".into(),
+                ..State::default()
+            })),
+        };
         let all = google.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -138,7 +161,7 @@ impl Google {
                 r.reply(200, &format!("Location: {}/session/{session}\r\n", self.address), b"{}")
             }
             ("GET", ["drive", "v3", "about"]) => r.json(json!({
-                "user": { "emailAddress": "player@example.com" },
+                "user": { "emailAddress": "player@example.com", "permissionId": self.lock().account },
                 "storageQuota": { "limit": "15000000000", "usage": "5000000000" }
             })),
             ("GET", ["drive", "v3", "files", "generateIds"]) => {
@@ -175,6 +198,12 @@ impl Google {
                 };
                 match (how, rest) {
                     ("GET", []) if r.query == "alt=media" => {
+                        if std::mem::take(&mut state.silent_download) {
+                            drop(state);
+                            r.silent_download();
+                            return None;
+                        }
+                        let file = &state.files[*id];
                         let at: usize =
                             r.headers["range"][6..].trim_end_matches('-').parse().unwrap();
                         r.download(&file.data[at..], cut)
@@ -202,6 +231,10 @@ impl Google {
 
     fn give_token(&self, mut r: Request) -> Option<()> {
         let body = String::from_utf8(r.body()).unwrap();
+        if std::mem::take(&mut self.lock().silent_token) {
+            std::thread::sleep(LONG);
+            return None;
+        }
         let mut state = self.lock();
         assert_eq!(value(&body, "client_id").unwrap(), "the app");
         let good = match value(&body, "grant_type").unwrap().as_str() {
@@ -225,10 +258,13 @@ impl Google {
         let length: usize = r.headers["content-length"].parse().expect("a length");
         let asks = range.starts_with("bytes */");
         let fault = if asks { None } else { self.lock().faults.pop_front() };
+        if !asks {
+            self.lock().parts += 1;
+        }
         let mut body = vec![
             0;
             match fault {
-                Some(Fault::CutAfter(n)) => n.min(length),
+                Some(Fault::CutAfter(n) | Fault::Silent(n)) => n.min(length),
                 _ => length,
             }
         ];
@@ -240,6 +276,16 @@ impl Google {
             }
         }
         body.truncate(got);
+        if matches!(fault, Some(Fault::Silent(_))) {
+            if let Some(stop) = &self.lock().stop {
+                stop.store(true, Relaxed);
+            }
+            std::thread::sleep(LONG);
+            return None;
+        }
+        if matches!(fault, Some(Fault::Ignore)) {
+            body.clear();
+        }
         let mut state = self.lock();
         state.came_in += body.len();
         if let Some(Fault::Status(status, reason)) = fault {
@@ -318,6 +364,12 @@ impl Request {
             "HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nConnection: close\r\n{headers}\r\n"
         );
         self.from.get_mut().write_all(&[head.as_bytes(), body].concat()).ok()
+    }
+
+    fn silent_download(mut self) {
+        let head = "HTTP/1.1 206 X\r\nContent-Length: 1000000\r\n\r\n";
+        let _ = self.from.get_mut().write_all(head.as_bytes());
+        std::thread::sleep(LONG);
     }
 
     fn download(mut self, data: &[u8], cut: Option<usize>) -> Option<()> {

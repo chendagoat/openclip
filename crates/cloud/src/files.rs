@@ -4,9 +4,10 @@ use crate::{random, Error, Result};
 use md5::{Digest, Md5};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
+    time::Duration,
 };
 
 /// What a file holds, as Google says it too.
@@ -38,10 +39,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
+
 /// A name for a clip that no other one gets, on any computer. Ten of these characters are 50 bits.
 /// With six, one in twenty players with 10,000 clips would have the same one twice.
 pub fn permanent_id() -> Result<String> {
-    const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
     Ok(random::<10>()?.iter().map(|b| LETTERS[usize::from(b % 32)] as char).collect())
 }
 
@@ -65,6 +67,9 @@ pub fn folder_name(game: Option<&str>) -> String {
 }
 
 /// Gives a finished download its name, or the next free one, and says which. Never replaces a file.
+///
+/// A second name for the same file can't be made where there is one already, which is what makes this
+/// safe. Drives that have no second names, such as memory cards, get [`reserve`].
 pub fn place(temporary: &Path, wanted: &Path) -> io::Result<PathBuf> {
     let stem = wanted.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let ending =
@@ -74,18 +79,65 @@ pub fn place(temporary: &Path, wanted: &Path) -> io::Result<PathBuf> {
             1 => wanted.to_owned(),
             _ => wanted.with_file_name(format!("{stem} ({n}){ending}")),
         };
-        // Takes the name first, which works on every drive. Only this empty file is replaced.
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => {
-                return fs::rename(temporary, &path).map(|()| path.clone()).inspect_err(|_| {
-                    let _ = fs::remove_file(&path);
-                })
+        let result = match name(temporary, &path) {
+            Err(e) if !matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) => {
+                reserve(temporary, &path)
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            result => result,
+        };
+        match result {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
     unreachable!("there is always a next number")
+}
+
+fn name(temporary: &Path, path: &Path) -> io::Result<()> {
+    fs::hard_link(temporary, path)?;
+    // If this fails, [`sweep`] gets it. The clip has its name already.
+    let _ = fs::remove_file(temporary);
+    Ok(())
+}
+
+/// Takes the name with an empty file, and then replaces only that.
+fn reserve(temporary: &Path, path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut tries = 0;
+    loop {
+        match fs::rename(temporary, path) {
+            // On Windows, a virus scanner may be looking at it just now.
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(path);
+                return Err(e);
+            }
+            Ok(()) => return Ok(()),
+        }
+    }
+}
+
+/// Where a download goes until it's whole.
+pub(crate) fn temporary(wanted: &Path) -> Result<PathBuf> {
+    Ok(wanted.with_file_name(format!(".openclip-{}.part", permanent_id()?)))
+}
+
+/// Deletes what downloads left behind when openclip was ended in the middle. Only to be called while
+/// none is running.
+pub fn sweep(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)?.flatten() {
+        let name = entry.file_name();
+        let id = name.to_str().and_then(|n| n.strip_prefix(".openclip-")?.strip_suffix(".part"));
+        let ours = id.is_some_and(|id| id.len() == 10 && id.bytes().all(|b| LETTERS.contains(&b)));
+        if ours && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -139,7 +191,32 @@ mod tests {
     #[test]
     fn a_name_is_free_again_when_the_download_is_missing() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(place(&dir.path().join("none"), &dir.path().join("Clip.mp4")).is_err());
+        let (none, wanted) = (dir.path().join("none"), dir.path().join("Clip.mp4"));
+        assert!(place(&none, &wanted).is_err() && reserve(&none, &wanted).is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn drives_without_second_names_replace_nothing_either() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temporary, wanted) = (dir.path().join("x.part"), dir.path().join("Clip.mp4"));
+        fs::write(&temporary, "new").unwrap();
+        reserve(&temporary, &wanted).unwrap();
+        fs::write(&temporary, "newer").unwrap();
+        let taken = reserve(&temporary, &wanted).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(wanted).unwrap(), "new");
+    }
+
+    #[test]
+    fn sweeps_up_only_its_own_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("Clip.mp4");
+        let kept =
+            [clip.clone(), dir.path().join(".openclip-mine.part"), dir.path().join("a.part")];
+        kept.iter().chain([&temporary(&clip).unwrap()]).for_each(|f| fs::write(f, "x").unwrap());
+        sweep(dir.path()).unwrap();
+        assert!(kept.iter().all(|f| f.exists()));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 }

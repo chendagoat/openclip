@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let path = Path::new(target);
             let upload: Upload = serde_json::from_slice(&fs::read(kept(path))?)?;
             for n in 1..=100 {
-                drive.prove(&upload.file, path, &stop)?;
+                drive.prove(&upload, path, &stop)?;
                 print!("\r{n} ");
                 io::stdout().flush()?;
             }
@@ -69,9 +69,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("{:?}", drive.look_up(target)?);
         }
         "share" => {
-            println!("{}\nEnter stops sharing", drive.share(target)?);
+            let share = drive.share(target)?;
+            println!("{}\nEnter stops sharing", share.link);
             io::stdin().read_line(&mut String::new())?;
-            drive.stop_sharing(target)?;
+            drive.stop_sharing(&share)?;
         }
         "download" => {
             let remote: Remote = drive.look_up(target)?.ok_or("it isn't there")?;

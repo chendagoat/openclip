@@ -9,15 +9,21 @@ use crate::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    cmp::Ordering::{Equal, Greater, Less},
+    fmt,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        OnceLock,
+    },
     time::{Duration, Instant},
 };
 use ureq::{http::Response, Body, SendBody};
 
 const FOLDER: &str = "application/vnd.google-apps.folder";
+const TRASHED: &str = "it's in the trash";
 const FIELDS: &str = "id,name,size,md5Checksum,trashed,appProperties";
 /// Google takes parts of a file only in multiples of this.
 const STEP: u64 = 256 * 1024;
@@ -48,6 +54,8 @@ pub struct Drive {
     /// Without a slash at the end.
     address: String,
     pace: Pace,
+    /// What Google calls the account. It doesn't change, and there is one for each sign-in.
+    account: OnceLock<String>,
 }
 
 /// A file in the cloud.
@@ -68,6 +76,8 @@ pub struct Remote {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 struct Properties {
     openclip: Option<String>,
+    /// What the file was meant to be.
+    md5: Option<String>,
 }
 
 impl Remote {
@@ -76,10 +86,16 @@ impl Remote {
         self.app_properties.openclip.as_deref()
     }
 
+    /// Whether it's what it was meant to be, as far as the cloud alone can tell.
+    pub fn is_whole(&self) -> bool {
+        let meant = self.app_properties.md5.as_ref();
+        meant.is_some() && meant == self.md5_checksum.as_ref()
+    }
+
     /// Whether the cloud has exactly this. The same size alone proves nothing.
     pub fn is(&self, contents: &Contents) -> Result<()> {
         if self.trashed {
-            Err(Error::Different("it's in the trash"))
+            Err(Error::Different(TRASHED))
         } else if self.size != Some(contents.bytes) {
             Err(Error::Different("another size"))
         } else if self.md5_checksum.as_deref() != Some(&contents.md5) {
@@ -97,7 +113,7 @@ fn number<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<
 }
 
 /// An upload, whole enough to go on with it after openclip was closed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Upload {
     pub path: PathBuf,
     pub name: String,
@@ -111,6 +127,22 @@ pub struct Upload {
     pub file: String,
     /// Where to send it, for a week. Whoever has it can send, so it's a secret.
     session: Option<String>,
+    account: String,
+}
+
+/// Without the path and the address to send to.
+impl fmt::Debug for Upload {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Upload of {} bytes to {}", self.bytes, self.file)
+    }
+}
+
+/// Needed to stop sharing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    pub file: String,
+    permission: String,
+    pub link: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,7 +167,7 @@ impl Drive {
 
     pub fn at(address: &str, sign_in: SignIn, pace: Pace) -> Self {
         assert!(pace.part > 0 && pace.part.is_multiple_of(STEP));
-        Self { sign_in, agent: agent(), address: address.into(), pace }
+        Self { sign_in, agent: agent(), address: address.into(), pace, account: OnceLock::new() }
     }
 
     pub fn account(&self) -> Result<Account> {
@@ -174,7 +206,8 @@ impl Drive {
         Ok(all)
     }
 
-    /// The file with this ID. None if there is none, which isn't the same as "can't tell".
+    /// The file with this ID. None if this account has none. Another one still may, see
+    /// [`Error::OtherAccount`].
     pub fn look_up(&self, file: &str) -> Result<Option<Remote>> {
         match self.get(&format!("/drive/v3/files/{}?fields={FIELDS}", escape(file))) {
             Ok(remote) => Ok(Some(remote)),
@@ -185,9 +218,10 @@ impl Drive {
 
     /// Whether the cloud has exactly what is in the file on this computer now. Asks the cloud last,
     /// because reading a long session takes a while.
-    pub fn prove(&self, file: &str, path: &Path, stop: &AtomicBool) -> Result<()> {
+    pub fn prove(&self, upload: &Upload, path: &Path, stop: &AtomicBool) -> Result<()> {
+        self.same_account(upload)?;
         let here = contents(path, stop)?;
-        let remote = self.look_up(file)?.ok_or(Error::Different("it isn't there"))?;
+        let remote = self.look_up(&upload.file)?.ok_or(Error::Different("it isn't there"))?;
         remote.is(&here)
     }
 
@@ -214,6 +248,7 @@ impl Drive {
             md5,
             file: ids["ids"][0].as_str().ok_or_else(|| odd("no ID"))?.into(),
             session: None,
+            account: self.account_id()?,
         })
     }
 
@@ -225,9 +260,11 @@ impl Drive {
         stop: &AtomicBool,
         mut note: impl FnMut(&Upload, u64),
     ) -> Result<Remote> {
+        self.same_account(upload)?;
         let mut file = File::open(&upload.path)?;
-        let (mut at, mut asked) = (0, false);
-        let (mut pause, mut since) = (self.pace.first_wait, Instant::now());
+        let (mut at, mut asked, mut forgotten) = (0, false, 0);
+        // Only what never arrived before counts as getting somewhere.
+        let (mut best, mut pause, mut since) = (0, self.pace.first_wait, Instant::now());
         loop {
             wait(Duration::ZERO, stop)?;
             let result = match &upload.session {
@@ -235,30 +272,48 @@ impl Drive {
                 Some(_) if !asked => self.arrived(upload),
                 Some(_) => self.send_part(upload, &mut file, at, stop),
             };
-            match result {
+            let why = match result {
                 Ok(Sent::Done) => break,
-                Ok(Sent::Lost) => {
-                    // It may be because everything arrived.
-                    if self.look_up(&upload.file)?.is_some() {
-                        break;
-                    }
-                    (upload.session, asked, at) = (None, false, 0);
-                }
                 Ok(Sent::UpTo(arrived)) => {
-                    if arrived > at {
-                        (pause, since) = (self.pace.first_wait, Instant::now());
-                    }
+                    let only_asked = !asked;
                     (at, asked) = (arrived, true);
                     note(upload, at);
-                    continue;
+                    if arrived > best {
+                        (best, pause, since) = (arrived, self.pace.first_wait, Instant::now());
+                        continue;
+                    }
+                    if only_asked {
+                        continue;
+                    }
+                    "nothing of it arrives".into()
+                }
+                Ok(Sent::Lost) => {
+                    // It may be because everything arrived.
+                    if self.patiently(stop, || self.look_up(&upload.file))?.is_some() {
+                        break;
+                    }
+                    (upload.session, asked, at, best) = (None, false, 0, 0);
+                    note(upload, 0);
+                    forgotten += 1;
+                    if forgotten > 3 {
+                        return Err(Error::Unreachable("it keeps forgetting the upload".into()));
+                    }
+                    "it forgot the upload".into()
                 }
                 Err(Error::Unreachable(why)) => {
                     asked = false; // nobody knows what arrived
-                    if since.elapsed() >= self.pace.patience {
-                        return Err(Error::Unreachable(why));
-                    }
+                    why
+                }
+                Err(e @ (Error::Full | Error::Refused(..))) => {
+                    // Google wants a new start after these, for example once there is room again.
+                    upload.session = None;
+                    note(upload, 0);
+                    return Err(e);
                 }
                 Err(e) => return Err(e),
+            };
+            if since.elapsed() >= self.pace.patience {
+                return Err(Error::Unreachable(why));
             }
             wait(pause, stop)?;
             pause = (pause * 2).min(Duration::from_secs(60));
@@ -266,7 +321,15 @@ impl Drive {
         note(upload, upload.bytes);
         let remote = self.patiently(stop, || self.look_up(&upload.file))?;
         let remote = remote.ok_or(Error::Different("it isn't there"))?;
-        remote.is(&Contents { bytes: upload.bytes, md5: upload.md5.clone() })?;
+        if remote.trashed {
+            return Err(Error::Different(TRASHED));
+        }
+        if remote.is(&Contents { bytes: upload.bytes, md5: upload.md5.clone() }).is_err() {
+            // Otherwise another PC would take it for the clip. This is the file that was just sent,
+            // and the one on this computer stays.
+            self.patiently(stop, || self.trash(&upload.file))?;
+            return Err(Error::Changed);
+        }
         Ok(remote)
     }
 
@@ -279,8 +342,10 @@ impl Drive {
         stop: &AtomicBool,
         note: impl FnMut(u64),
     ) -> Result<PathBuf> {
-        let ending = files::permanent_id()?;
-        let temporary = wanted.with_file_name(format!(".openclip-{ending}.part"));
+        if !remote.is_whole() {
+            return Err(Error::Different("it arrived damaged"));
+        }
+        let temporary = files::temporary(wanted)?;
         let result = self.fetch(remote, &temporary, stop, note).and_then(|()| {
             remote.is(&contents(&temporary, stop)?)?;
             Ok(files::place(&temporary, wanted)?)
@@ -298,19 +363,48 @@ impl Drive {
     }
 
     /// Anyone with the link can see it from now on.
-    pub fn share(&self, file: &str) -> Result<String> {
+    pub fn share(&self, file: &str) -> Result<Share> {
         let path = format!("/drive/v3/files/{}", escape(file));
         let anyone = json!({ "type": "anyone", "role": "reader" });
-        self.send::<Value>("POST", &format!("{path}/permissions"), Some(&anyone))?;
+        let given: Value =
+            self.send("POST", &format!("{path}/permissions?fields=id"), Some(&anyone))?;
         let shared: Value = self.get(&format!("{path}?fields=webViewLink"))?;
-        Ok(shared["webViewLink"].as_str().ok_or_else(|| odd("no link"))?.into())
+        let text = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(|| odd("no link"));
+        Ok(Share {
+            file: file.into(),
+            permission: text(&given["id"])?,
+            link: text(&shared["webViewLink"])?,
+        })
     }
 
-    pub fn stop_sharing(&self, file: &str) -> Result<()> {
-        let path = format!("/drive/v3/files/{}/permissions/anyoneWithLink", escape(file));
-        match self.ask("DELETE", &path, None) {
-            Ok(_) | Err(Error::Refused(404, _)) => Ok(()),
+    pub fn stop_sharing(&self, share: &Share) -> Result<()> {
+        let (file, permission) = (escape(&share.file), escape(&share.permission));
+        match self.ask("DELETE", &format!("/drive/v3/files/{file}/permissions/{permission}"), None)
+        {
+            Ok(_) => Ok(()),
+            // It may be stopped already. But if this account can't see the file, nobody knows.
+            Err(Error::Refused(404, _)) => match self.look_up(&share.file)? {
+                Some(_) => Ok(()),
+                None => Err(Error::Different("it isn't there, or another account has it")),
+            },
             Err(e) => Err(e),
+        }
+    }
+
+    fn account_id(&self) -> Result<String> {
+        if let Some(id) = self.account.get() {
+            return Ok(id.clone());
+        }
+        let about: Value = self.get("/drive/v3/about?fields=user(permissionId)")?;
+        let id = about["user"]["permissionId"].as_str().ok_or_else(|| odd("no account"))?;
+        Ok(self.account.get_or_init(|| id.into()).clone())
+    }
+
+    fn same_account(&self, upload: &Upload) -> Result<()> {
+        if self.account_id()? == upload.account {
+            Ok(())
+        } else {
+            Err(Error::OtherAccount)
         }
     }
 
@@ -319,7 +413,7 @@ impl Drive {
             "id": upload.file,
             "name": upload.name,
             "parents": [upload.folder],
-            "appProperties": { "openclip": upload.clip },
+            "appProperties": { "openclip": upload.clip, "md5": upload.md5 },
         });
         let path = "/upload/drive/v3/files?uploadType=resumable";
         let size = [("X-Upload-Content-Length", upload.bytes.to_string())];
@@ -375,13 +469,14 @@ impl Drive {
                 let range = answer.headers().get("Range").and_then(|v| v.to_str().ok());
                 let last = range.and_then(|r| r.rsplit_once('-')?.1.parse::<u64>().ok());
                 let arrived = last.map_or(0, |last| last + 1);
-                if arrived >= upload.bytes {
-                    Err(odd("more than was sent"))
-                } else {
-                    Ok(Sent::UpTo(arrived))
+                match arrived.cmp(&upload.bytes) {
+                    Less => Ok(Sent::UpTo(arrived)),
+                    Equal => Err(Error::Unreachable("it isn't done with the file yet".into())),
+                    Greater => Err(odd("more than was sent")),
                 }
             }
-            404 | 410 => Ok(Sent::Lost),
+            // It can't go on with any of these. A new start can.
+            400 | 401 | 404 | 410 => Ok(Sent::Lost),
             _ => Err(problem(&mut answer)),
         }
     }

@@ -7,21 +7,30 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
-    sync::{atomic::AtomicBool, Mutex},
+    io::{ErrorKind, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{atomic::AtomicBool, mpsc, Mutex},
     time::{Duration, Instant},
 };
-use tiny_http::{Header, Response, Server};
 
 /// Files that openclip made, and no others.
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 /// Before it really ends, so that it can't end on the way.
 const EARLY: Duration = Duration::from_secs(60);
+/// How long someone who connects has to say what they want.
+const KNOCK: Duration = Duration::from_secs(5);
 
 /// What openclip is to Google. The secret isn't one: every copy of a program on a computer has it.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Client {
     pub client_id: String,
     pub client_secret: Option<String>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("Client")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -85,9 +94,9 @@ impl SignIn {
         stop: &AtomicBool,
         open: impl FnOnce(&str),
     ) -> Result<Self> {
-        let server = Server::http("127.0.0.1:0").map_err(std::io::Error::other)?;
-        let port = server.server_addr().to_ip().expect("bound to an IP address").port();
-        let back = format!("http://127.0.0.1:{port}");
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let back = format!("http://{}", listener.local_addr()?);
         let verifier = URL_SAFE_NO_PAD.encode(random::<32>()?);
         let state = hex(&random::<16>()?);
         open(&format!(
@@ -99,7 +108,7 @@ impl SignIn {
             escape(SCOPE),
             URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier)),
         ));
-        let code = wait_for_code(&server, &state, patience, stop)?;
+        let code = wait_for_code(&listener, &state, patience, stop)?;
         let form = [
             ("grant_type", "authorization_code"),
             ("code", &code),
@@ -163,37 +172,80 @@ fn ask(
 }
 
 fn wait_for_code(
-    server: &Server,
+    listener: &TcpListener,
     state: &str,
     patience: Duration,
     stop: &AtomicBool,
 ) -> Result<String> {
     let until = Instant::now() + patience;
+    let (send, answers) = mpsc::channel();
     while Instant::now() < until {
         wait(Duration::ZERO, stop)?;
-        let Some(request) = server.recv_timeout(Duration::from_millis(100))? else { continue };
-        let url = request.url().to_owned();
-        let value = |name: &str| {
-            let (_, query) = url.split_once('?')?;
-            query.split('&').find_map(|pair| unescape(pair.strip_prefix(name)?.strip_prefix('=')?))
-        };
-        // Anything on this computer can knock here. Only the page that openclip opened knows this.
-        if value("state").as_deref() != Some(state) {
-            let _ = request.respond(Response::empty(404));
-            continue;
+        match listener.accept() {
+            // Anything on this computer can knock here, and one that says nothing must not be in the
+            // way of the browser.
+            Ok((stream, _)) => {
+                let (send, state) = (send.clone(), state.to_owned());
+                std::thread::spawn(move || {
+                    if let Some(answer) = answer(stream, &state) {
+                        let _ = send.send(answer);
+                    }
+                });
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e.into()),
         }
-        let (text, result) = match (value("code"), value("error")) {
-            (Some(code), None) => ("openclip is connected. You can close this page.", Ok(code)),
-            (_, error) => (
-                "openclip isn't connected. You can close this page.",
-                Err(Error::SignIn(error.unwrap_or_else(|| "no answer".into()))),
-            ),
-        };
-        let html = Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap();
-        let _ = request.respond(Response::from_string(text).with_header(html));
-        return result;
+        if let Ok(answer) = answers.recv_timeout(Duration::from_millis(50)) {
+            return answer.map_err(Error::SignIn);
+        }
     }
     Err(Error::SignIn("nobody signed in".into()))
+}
+
+/// What the browser brought back: the code, or why there is none. None if it isn't from the page that
+/// openclip opened, which is the only one that knows `state`.
+fn answer(mut stream: TcpStream, state: &str) -> Option<std::result::Result<String, String>> {
+    stream.set_nonblocking(false).ok()?;
+    stream.set_write_timeout(Some(KNOCK)).ok()?;
+    let (until, mut head, mut buffer) = (Instant::now() + KNOCK, Vec::new(), [0; 1024]);
+    while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+        let left = until.saturating_duration_since(Instant::now());
+        // No time at all would mean no limit.
+        stream.set_read_timeout(Some(left.max(Duration::from_millis(1)))).ok()?;
+        match stream.read(&mut buffer) {
+            Ok(n) if n > 0 && head.len() < 16 * 1024 && !left.is_zero() => {
+                head.extend_from_slice(&buffer[..n])
+            }
+            _ => return None,
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let query = head.strip_prefix("GET /?").and_then(|rest| rest.split(' ').next());
+    let value = |name: &str| {
+        query?.split('&').find_map(|pair| unescape(pair.strip_prefix(name)?.strip_prefix('=')?))
+    };
+    let mut reply = |status: &str, text: &str| {
+        let length = text.len();
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Content-Length: {length}\r\nConnection: close\r\n\r\n{text}"
+        );
+    };
+    if value("state").as_deref() != Some(state) {
+        reply("404 Not Found", "");
+        return None;
+    }
+    Some(match (value("code"), value("error")) {
+        (Some(code), None) => {
+            reply("200 OK", "openclip is connected. You can close this page.");
+            Ok(code)
+        }
+        (_, error) => {
+            reply("200 OK", "openclip isn't connected. You can close this page.");
+            Err(error.unwrap_or_else(|| "no answer".into()))
+        }
+    })
 }
 
 pub(crate) fn escape(text: &str) -> String {
@@ -269,6 +321,42 @@ mod tests {
         google.lock().withdrawn = true;
         sign_in.refused(&sign_in.token().unwrap());
         assert!(matches!(sign_in.token(), Err(Error::SignIn(_))));
+    }
+
+    #[test]
+    fn a_silent_visitor_is_not_in_the_way() {
+        let google = Google::start();
+        let mut visitors = Vec::new();
+        let started = Instant::now();
+        let patience = Duration::from_secs(20);
+        let signed_in =
+            SignIn::start(client(), google.sign_in(), patience, &AtomicBool::new(false), |url| {
+                let back = unescape(url.split("redirect_uri=").nth(1).unwrap()).unwrap();
+                let address = back.trim_start_matches("http://").split('&').next().unwrap();
+                for says in ["", "POST / HTTP/1.1\r\nContent-Length: 1000000\r\n\r\n"] {
+                    let mut visitor = TcpStream::connect(address).unwrap();
+                    visitor.write_all(says.as_bytes()).unwrap();
+                    visitors.push(visitor);
+                }
+                google.browser(url, "code=the+code");
+            });
+        assert!(signed_in.is_ok() && started.elapsed() < KNOCK);
+    }
+
+    #[test]
+    fn a_silent_google_does_not_hold_everything_up() {
+        let google = Google::start();
+        let sign_in = sign_in(&google, "code=the+code").unwrap();
+        google.lock().silent_token = true;
+        sign_in.refused(&sign_in.token().unwrap());
+        assert!(matches!(sign_in.token(), Err(Error::Unreachable(_))));
+        sign_in.token().unwrap();
+    }
+
+    #[test]
+    fn secrets_stay_out_of_messages() {
+        let client = Client { client_id: "a".into(), client_secret: Some("b".into()) };
+        assert_eq!(format!("{client:?}"), "Client");
     }
 
     #[test]
