@@ -4,10 +4,10 @@
 
 # openclip
 
-**Press a key and keep the last 30 seconds of your game.**
+**Hit the shot, press a key, keep the clip.**
 
-Free, open source game clipping for Windows, Linux and macOS.<br>
-No account, no ads, no uploads.
+openclip exists because instant replay shouldn't need an account, a bloated launcher or someone else's cloud.<br>
+Free and open source, for Windows, Mac and Linux.
 
 <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe"><img src="docs/images/download-windows-x64.svg" height="58" alt="Download for Windows, x64"></a>
 
@@ -16,80 +16,125 @@ No account, no ads, no uploads.
 <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb"><img src="docs/images/download-linux-ubuntu.svg" height="46" alt="Download for Linux, Ubuntu .deb"></a>
 <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage"><img src="docs/images/download-linux-appimage.svg" height="46" alt="Download for Linux, AppImage"></a>
 
-<sub>Windows 10 and 11 (x64), macOS 13 and later, Ubuntu 24.04, and other Linux from 2024 or later. <a href="#install">Which one do I need?</a></sub>
-
-[Install](#install) · [What works where](#what-works-where) · [Build it](docs/building.md) · [Report a problem](https://github.com/chendagoat/openclip/issues)
+<sub><a href="#install">Which one do I need?</a> · <a href="#where-it-stands">What works right now</a> · <a href="https://github.com/chendagoat/openclip/issues">Report a problem</a></sub>
 
 </div>
 
 ![The openclip library: clips and sessions grouped by day, with the recorder on the left](docs/images/library.webp)
 
-openclip sits in the tray and holds the last moments of play in memory. When something good happens, press
-<kbd>F8</kbd> and it becomes a clip.
+<sub>The app is real, the matches aren't: these are drawn demo scenes until there's footage worth showing.</sub>
 
 ## What it does
 
-- **Clips.** <kbd>F8</kbd> saves the last 30 seconds. Choose any length from 15 seconds to 5 minutes.
-- **Sessions.** <kbd>F9</kbd> starts and stops a full recording. You can still save clips while it runs.
-- **Library.** Watch, trim, rename, favorite and delete. Trims are instant and keep full quality.
-- **Copy for Discord.** Makes a copy under 19 MB, trimmed how you like, ready to paste.
-- **Storage limit.** The oldest recordings make room for new ones. Favorites are never deleted.
+You're playing, and something happens that nobody will believe. Press <kbd>F8</kbd>. The last 30 seconds are saved, and
+you never left the game.
 
-| Trim by dragging, or type the time | Every setting says what it changes |
+- **Clips** are as long as you like, from 15 seconds to 5 minutes.
+- **Whole matches** work too. <kbd>F9</kbd> records until you press it again, and <kbd>F8</kbd> still saves clips along the way.
+- **Trim** off the running around. Drag the handles and save just the good part, in an instant and just as sharp.
+- **Show your friends.** Copy for Discord makes a version under 19 MB that you can paste straight into the chat.
+- **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones. The ones you star stay.
+
+| Keep just the good part | See what a setting does before you need it |
 |---|---|
 | ![Trimming a clip with amber handles on a timeline](docs/images/trim.webp) | ![The settings page, with clip length, hotkeys and picture](docs/images/settings.webp) |
 
-<sub>The clips in these pictures are made-up samples.</sub>
+## Where it stands
+
+openclip is early. Here's what works right now, and what nobody has tried yet:
+
+- **Windows** is the furthest along, and saves clips on a real gaming PC with an AMD card. NVIDIA and Intel cards
+  should work, but nobody has tried them.
+- **Mac** passes its tests on Apple silicon and Intel machines, where it records the screen and saves clips. Nobody has
+  played on it yet.
+- **Linux** passes the same kind of tests on X11. Wayland is untested, and its hotkeys need
+  setting up by hand (see [Install](#install)).
+- **Automatic highlights** don't exist yet. They're next, starting with CS2 and League of Legends.
 
 ## Install
 
-> [!NOTE]
-> openclip is an early version. It has been used most on Windows. The Mac app has only been tried on test machines so
-> far, and Linux only on X11, so please [say so](https://github.com/chendagoat/openclip/issues) if something is off.
+- **Windows:** run the installer and open openclip from the Start menu.
+- **Mac:** open the download and drag openclip to Applications. Pick *Apple silicon* for an M chip, *Intel* for older Macs.
+- **Ubuntu 24.04:** `sudo apt install ./openclip-linux-ubuntu.deb`
+- **Other Linux:** make the AppImage executable and run it.
 
-The buttons above and the links below always get the latest version. Older ones are on the
+Then turn the recorder on and go play. Nothing is recorded before you do.
+
+<details>
+<summary><b>Windows or macOS warns me about it</b></summary>
+
+<br>
+
+The apps aren't signed yet, because the certificates cost money every year, so your system doesn't know openclip.
+
+- **Windows** may say it doesn't recognize the installer. Choose **More info**, then **Run anyway**.
+- **macOS** refuses to open it the first time. Go to **System Settings**, **Privacy & Security**, and choose
+  **Open Anyway**. It then asks if openclip may record the screen.
+
+If you'd rather not take that on trust, all the code is here and you can [build it yourself](docs/building.md).
+
+</details>
+
+<details>
+<summary><b>What my system needs, and every file</b></summary>
+
+<br>
+
+| | File | Records |
+|---|---|---|
+| **Windows** 10 and 11, x64 | [`openclip-windows-x64-setup.exe`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe) | the fullscreen game, or the whole screen |
+| **Mac** with an M chip, macOS 13 and later | [`openclip-mac-apple-silicon.dmg`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-apple-silicon.dmg) | the whole screen |
+| **Mac** with an Intel chip, macOS 13 and later | [`openclip-mac-intel.dmg`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-intel.dmg) | the whole screen |
+| **Ubuntu** 24.04 | [`openclip-linux-ubuntu.deb`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb) | the whole screen, or what you pick on Wayland |
+| **Other Linux**, 2024 or later | [`openclip-linux.AppImage`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage) | the same |
+
+You don't need OBS Studio for any of them. Older versions are on the
 [releases page](https://github.com/chendagoat/openclip/releases).
 
-| | File | Good to know |
-|---|---|---|
-| **Windows** 10 and 11, x64 | [`openclip-windows-x64-setup.exe`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe) | Not signed yet. If Windows doesn't recognize it, choose **More info**, then **Run anyway**. |
-| **Mac** with an M chip, macOS 13 and later | [`openclip-mac-apple-silicon.dmg`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-apple-silicon.dmg) | Not signed yet, so macOS [asks you to allow it](docs/install.md#macos). |
-| **Mac** with an Intel chip, macOS 13 and later | [`openclip-mac-intel.dmg`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-intel.dmg) | The same. |
-| **Ubuntu** 24.04 | [`openclip-linux-ubuntu.deb`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb) | You don't need OBS Studio. |
-| **Other Linux**, 2024 or later | [`openclip-linux.AppImage`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage) | Make it executable and run it. |
+</details>
 
-The [install guide](docs/install.md) covers each system, what the installer adds, and where your clips are kept.
-Updating never touches your clips or settings.
+<details>
+<summary><b>Hotkeys on Wayland</b></summary>
 
-## What works where
+<br>
 
-| | Records | Hotkeys |
-|---|---|---|
-| Windows 10 and 11 | the fullscreen game, or the whole screen | yes |
-| Linux, X11 | the whole screen | yes |
-| Linux, Wayland | the screen or window you pick | [set up in your desktop's settings](#hotkeys-on-wayland) |
-| macOS 13 and later | the whole screen | yes |
-
-Automatic highlights aren't here yet. They're planned next, starting with CS2 and League of Legends.
-
-### Hotkeys on Wayland
-
-Programs can't listen for keys there. In your desktop's keyboard settings, add a shortcut that runs
+Programs can't listen for keys there, so your desktop has to do it. In its keyboard settings, add a shortcut that runs
 `openclip --save-clip`, and one that runs `openclip --toggle-session`.
+
+</details>
+
+<details>
+<summary><b>Updating, uninstalling, and where my clips are</b></summary>
+
+<br>
+
+To update, install the newer version over the old one. Your clips and settings stay as they are. Clips go in an
+`openclip` folder inside your videos folder, unless you choose another. The [install guide](docs/install.md) has the
+rest, including everything the installer adds.
+
+</details>
 
 ## Privacy
 
-Your recordings stay on your computer. openclip has no account, ads, uploads or telemetry, and it records nothing
-until you turn the recorder on. Twice a day it asks GitHub if there's a newer version. That request says nothing about
-you, and you can turn it off in Settings.
+Your clips are yours. There's no account to make and no server for them to go to, and nobody is counting how often
+you play. Twice a day openclip asks GitHub if there's a newer version, without saying anything about you or your
+clips. You can switch that off in Settings.
 
 ## Help out
 
-Found a bug, or missing something? [Open an issue](https://github.com/chendagoat/openclip/issues) and say which system
-you're on. To work on the code, start with the [build guide](docs/building.md). The app is Rust and
+You don't have to write code. At this point, an evening of playing with it on and a note about how it went helps most.
+These are the biggest gaps right now:
+
+- **You have a Mac or use Wayland.** Does it record? Do the hotkeys work? "Yes, all fine" is useful too.
+- **You have an NVIDIA or Intel card.** Are clips smooth, and does your game stay smooth?
+- **A hotkey does nothing, or fights with your game.** Tell us which key and which game.
+- **You want highlights for your game.** Say which moments you'd want saved without pressing anything.
+
+[Open an issue](https://github.com/chendagoat/openclip/issues) and write it like you'd tell a friend. Say what you run
+it on, and that's plenty. If you do write code, the [build guide](docs/building.md) gets you started. It's Rust and
 [Tauri](https://tauri.app), with a [Svelte](https://svelte.dev) window.
 
 ## License
 
-[GPL-3.0-or-later](LICENSE). openclip is built on [OBS](https://obsproject.com) and
-[libobs-rs](https://github.com/libobs-rs/libobs-rs), and is not affiliated with either.
+[GPL-3.0-or-later](LICENSE). Recording is built on [OBS](https://obsproject.com) and
+[libobs-rs](https://github.com/libobs-rs/libobs-rs). openclip isn't affiliated with either, just grateful.
