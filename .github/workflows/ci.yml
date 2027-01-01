@@ -201,10 +201,8 @@ jobs:
   # installer. It stays a draft until someone publishes it on GitHub, and only then does openclip
   # tell people about it.
   release:
-    # A Mac app that couldn't be built is left out.
-    if: >-
-      always() && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
-      needs.windows.result == 'success' && needs.linux-packages.result == 'success'
+    # Only with every installer, or a download button in the README would lead nowhere.
+    if: github.ref == 'refs/heads/main'
     needs: [linux, windows, linux-packages, macos]
     runs-on: ubuntu-24.04
     permissions:
@@ -221,8 +219,8 @@ jobs:
           mv openclip_*_x64-setup.exe openclip-windows-x64-setup.exe
           mv openclip_*_amd64.deb openclip-linux-ubuntu.deb
           mv openclip_*_x86_64.AppImage openclip-linux.AppImage
-          if ls openclip_*_arm64.dmg; then mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg; fi
-          if ls openclip_*_x86_64.dmg; then mv openclip_*_x86_64.dmg openclip-mac-intel.dmg; fi
+          mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg
+          mv openclip_*_x86_64.dmg openclip-mac-intel.dmg
       - name: Draft the release, unless this version is out already
         run: |
           tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
