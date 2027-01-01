@@ -743,7 +743,12 @@ mod tests {
         assert!(pc.on().is_none() && !pc.config().exists());
         assert!(pc.games.connection(Game::Cs2).problem.unwrap().contains(&pc.port.to_string()));
         drop(other);
-        pc.games.switch(Game::Cs2, true).unwrap();
+        // Linux may take a moment to free it, for example while another test starts a program.
+        let since = Instant::now();
+        while let Err(e) = pc.games.switch(Game::Cs2, true) {
+            assert!(since.elapsed() < Duration::from_secs(5), "{e}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(pc.games.connection(Game::Cs2).problem, None);
     }
 
