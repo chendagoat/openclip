@@ -2,8 +2,8 @@
 
 [Windows](#windows) · [Linux](#linux) · [macOS](#macos)
 
-Installers are published on the [releases page](https://github.com/chendagoat/openclip/releases). If there are none
-there yet, you can [build one yourself](building.md).
+The [home page](../README.md#install) has a download for each system. Every version is on the
+[releases page](https://github.com/chendagoat/openclip/releases), and you can also [build one yourself](building.md).
 
 ## Windows
 
@@ -30,9 +30,9 @@ It doesn't start openclip with Windows, and openclip records nothing until you t
 
 ## Linux
 
-- **Ubuntu 24.04 and what's based on it:** `sudo apt install ./openclip_<version>_amd64.deb`. It adds a menu
+- **Ubuntu 24.04 and what's based on it:** `sudo apt install ./openclip-linux-ubuntu.deb`. It adds a menu
   entry, and brings its own copy of OBS's recording parts, so you don't need OBS Studio.
-- **Other distributions:** make `openclip_<version>_x86_64.AppImage` executable and run it. Everything is
+- **Other distributions:** make `openclip-linux.AppImage` executable and run it. Everything is
   inside. It needs glibc 2.39 or later, which means a distribution from 2024 or later.
 
 To update, install the newer package or replace the AppImage. Clips are in `openclip` in your videos folder,
@@ -40,7 +40,8 @@ settings in `~/.local/share/io.github.chendagoat.openclip`, and neither is touch
 
 ## macOS
 
-Open `openclip_<version>_<arm64 or x86_64>.dmg` and drag openclip to Applications. It isn't signed with an
+Open `openclip-mac-apple-silicon.dmg` if your Mac has an M chip, or `openclip-mac-intel.dmg` if it has an Intel one, and
+drag openclip to Applications. **About This Mac** in the Apple menu says which it is. It isn't signed with an
 Apple developer account, so the first time macOS refuses to open it: go to **System Settings**, **Privacy &
 Security**, and choose **Open Anyway**. macOS then asks whether openclip may record the screen.
 

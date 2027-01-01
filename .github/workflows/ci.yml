@@ -110,7 +110,7 @@ jobs:
       fail-fast: false
       matrix:
         # Apple silicon and Intel. Each builds for its own kind.
-        runner: [macos-latest, macos-15-intel]
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -166,6 +166,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.macos.result == 'success'
         with: { path: installers, merge-multiple: true, pattern: 'openclip-mac-*' }
-      # The same name every time, so the download button in the README always gets the latest version.
-      - run: mv installers/openclip_*_x64-setup.exe installers/openclip-windows-x64-setup.exe
+      # The same names every time, so the download buttons in the README always get the latest version.
+      - run: |
+          cd installers
+          mv openclip_*_x64-setup.exe openclip-windows-x64-setup.exe
+          mv openclip_*_amd64.deb openclip-linux-ubuntu.deb
+          mv openclip_*_x86_64.AppImage openclip-linux.AppImage
+          if ls *.dmg; then
+            mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg
+            mv openclip_*_x86_64.dmg openclip-mac-intel.dmg
+          fi
       - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes installers/*

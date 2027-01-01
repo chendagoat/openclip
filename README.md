@@ -11,7 +11,12 @@ No account, no ads, no uploads.
 
 <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe"><img src="docs/images/download-windows-x64.svg" height="58" alt="Download for Windows, x64"></a>
 
-<sub>Windows 10 and 11, 64-bit (x64). <a href="#install">Other systems</a></sub>
+<a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-apple-silicon.dmg"><img src="docs/images/download-mac-apple-silicon.svg" height="46" alt="Download for Mac, Apple silicon"></a>
+<a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-intel.dmg"><img src="docs/images/download-mac-intel.svg" height="46" alt="Download for Mac, Intel"></a><br>
+<a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb"><img src="docs/images/download-linux-ubuntu.svg" height="46" alt="Download for Linux, Ubuntu .deb"></a>
+<a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage"><img src="docs/images/download-linux-appimage.svg" height="46" alt="Download for Linux, AppImage"></a>
+
+<sub>Windows 10 and 11 (x64), macOS 13 and later, Ubuntu 24.04, and other Linux from 2024 or later. <a href="#install">Which one do I need?</a></sub>
 
 [Install](#install) · [What works where](#what-works-where) · [Build it](docs/building.md) · [Report a problem](https://github.com/chendagoat/openclip/issues)
 
@@ -39,17 +44,19 @@ openclip sits in the tray and holds the last moments of play in memory. When som
 ## Install
 
 > [!NOTE]
-> openclip is an early version. The Mac app isn't ready yet, so for now you can [build it yourself](docs/building.md).
+> openclip is an early version. It has been used most on Windows. The Mac app has only been tried on test machines so
+> far, and Linux only on X11, so please [say so](https://github.com/chendagoat/openclip/issues) if something is off.
 
-The Windows button above always gets the latest version. Everything else is on the
-[releases page](https://github.com/chendagoat/openclip/releases/latest).
+The buttons above and the links below always get the latest version. Older ones are on the
+[releases page](https://github.com/chendagoat/openclip/releases).
 
 | | File | Good to know |
 |---|---|---|
 | **Windows** 10 and 11, x64 | [`openclip-windows-x64-setup.exe`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe) | Not signed yet. If Windows doesn't recognize it, choose **More info**, then **Run anyway**. |
-| **Ubuntu** 24.04 | `.deb` | You don't need OBS Studio. |
-| **Other Linux**, 2024 or later | `.AppImage` | Make it executable and run it. |
-| **macOS** 13 and later | `.dmg` | Still being tested. Not signed yet, so macOS asks you to allow it. |
+| **Mac** with an M chip, macOS 13 and later | [`openclip-mac-apple-silicon.dmg`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-apple-silicon.dmg) | Not signed yet, so macOS [asks you to allow it](docs/install.md#macos). |
+| **Mac** with an Intel chip, macOS 13 and later | [`openclip-mac-intel.dmg`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-intel.dmg) | The same. |
+| **Ubuntu** 24.04 | [`openclip-linux-ubuntu.deb`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb) | You don't need OBS Studio. |
+| **Other Linux**, 2024 or later | [`openclip-linux.AppImage`](https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage) | Make it executable and run it. |
 
 The [install guide](docs/install.md) covers each system, what the installer adds, and where your clips are kept.
 Updating never touches your clips or settings.
