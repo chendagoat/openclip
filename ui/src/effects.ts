@@ -116,6 +116,25 @@ export function lighter(s: Picture): Picture | undefined {
   return same ? undefined : light;
 }
 
+/** What was lost with a damaged or missing file, or with an earlier install. Until the player has read it, no limit deletes anything. */
+export function lost({ library_damaged: list, settings: s }: Pick<Snapshot, "library_damaged" | "settings">) {
+  if (!list && !s.limits_lost) return;
+  const limit = (gb: number) => (gb ? `${gb} GB` : "none");
+  const text = ["Your videos are still here, and openclip deletes nothing to make room until you continue."];
+  if (list) text.push("Some may have lost their name or their star. Star your favorites again first.");
+  if (s.limits_lost)
+    text.push(
+      `The storage limits are now ${limit(s.storage_limit_gb)} for clips and sessions, and ${limit(s.highlight_limit_gb)} for highlights. If yours were different, change them in Settings first, or older recordings could be deleted.`,
+    );
+  return {
+    strong: list
+      ? "The list of your recordings was damaged or incomplete."
+      : "Your settings were damaged or missing.",
+    text: text.join(" "),
+    button: !list ? "These limits are right, continue" : s.limits_lost ? "Stars and limits are right, continue" : "My favorites have their star, continue",
+  };
+}
+
 /** What would spoil the next clip, and what to do about it. */
 export function warnings({ status, settings: s }: Pick<Snapshot, "status" | "settings">) {
   const { misses_game, slow, no_microphone, little_space } = status.condition;

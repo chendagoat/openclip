@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Settings, Snapshot } from "./api";
-import { around, discord, effects, folderEffect, highlightDelay, highlightLimit, lighter, movedMessage, spoken, warnings } from "./effects";
+import { around, discord, effects, folderEffect, highlightDelay, highlightLimit, lighter, lost, movedMessage, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -116,4 +116,25 @@ test("says how moving recordings went", () => {
     bad: true,
   });
   expect(folderEffect(3)).toContain("3 recordings are still in another folder");
+});
+
+test("says what was lost, and which limits wait", () => {
+  const snap = (library_damaged: boolean, limits_lost: boolean, limits = [50, 10]) =>
+    lost({
+      library_damaged,
+      settings: { ...settings, limits_lost, storage_limit_gb: limits[0], highlight_limit_gb: limits[1] },
+    } as Snapshot);
+  expect(snap(false, false)).toBeUndefined();
+  const list = snap(true, false)!;
+  expect(list.strong).toBe("The list of your recordings was damaged or incomplete.");
+  expect(list.text).toContain("Star your favorites again");
+  expect(list.text).not.toContain("50 GB");
+  const limits = snap(false, true)!;
+  expect(limits.strong).toBe("Your settings were damaged or missing.");
+  expect(limits.text).toContain("50 GB for clips and sessions, and 10 GB for highlights");
+  expect(limits.text).not.toContain("Star your favorites");
+  expect(snap(false, true, [0, 10])!.text).toContain("none for clips and sessions, and 10 GB");
+  const both = snap(true, true)!;
+  expect(both.text).toContain("Star your favorites again");
+  expect(both.text).toContain("50 GB for clips");
 });

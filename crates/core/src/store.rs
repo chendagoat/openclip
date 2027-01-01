@@ -9,32 +9,9 @@ use std::{
 };
 
 /// Reads `path`. A file that can't be parsed is kept next to the original as `*.corrupt`, so
-/// nothing is lost when what `rescue` makes of it is written back.
-pub fn load_or<T: DeserializeOwned + Default>(
-    path: &Path,
-    rescue: impl FnOnce(&str) -> T,
-) -> Result<T> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            set_aside(path)?;
-            return Ok(T::default());
-        }
-        Err(e) => return Err(e.into()),
-    };
-    match serde_json::from_str(&text) {
-        Ok(value) => Ok(value),
-        Err(e) => {
-            log::warn!("{} is damaged: {e}", path.display());
-            set_aside(path)?;
-            Ok(rescue(&text))
-        }
-    }
-}
-
-/// Like [`load_or`], but `recover` also gets a file that isn't all text, and one that was set aside
-/// without anything taking its place, as when the computer went off right then.
+/// nothing is lost when what `recover` makes of it is written back. It also gets a file that isn't
+/// all text, and one that was set aside without anything taking its place, as when the computer went
+/// off right then.
 pub fn load_or_recover<T: DeserializeOwned + Default>(
     path: &Path,
     recover: impl FnOnce(&str) -> T,
@@ -56,6 +33,19 @@ pub fn load_or_recover<T: DeserializeOwned + Default>(
             Ok(recover(&String::from_utf8_lossy(&bytes)))
         }
     }
+}
+
+/// What a damaged file says about `name`, if that can still be read. Inside a text, the quotes around
+/// such a name are escaped.
+pub(crate) fn field<T: DeserializeOwned>(fields: &str, name: &str) -> Option<T> {
+    first_value(fields.split_once(&format!("\"{name}\":"))?.1)
+}
+
+/// The JSON value that `text` begins with. One that goes up to the very end may have been cut off.
+pub(crate) fn first_value<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let mut values = serde_json::Deserializer::from_str(text).into_iter();
+    let value = values.next()?.ok()?;
+    (values.byte_offset() < text.len()).then_some(value)
 }
 
 /// Where damaged files go: `*.corrupt`, `*.corrupt-2`, `*.corrupt-3` and so on.
@@ -97,7 +87,7 @@ mod tests {
         let path = dir.path().join("a.json");
         for text in ["{one", "{two", "{three"] {
             fs::write(&path, text).unwrap();
-            assert_eq!(load_or(&path, |_| 0).unwrap(), 0);
+            assert_eq!(load_or_recover(&path, |_| 0).unwrap(), 0);
         }
         let read = |name| fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(read("a.json.corrupt"), "{one");

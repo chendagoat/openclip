@@ -195,7 +195,31 @@ impl Controller {
     /// What is in the folder but not in the library is left to [`Self::unlisted`], because looking at
     /// many files would hold up the window.
     pub fn open(data_dir: &Path, default_recordings_dir: &Path) -> Result<Self> {
-        let settings = Settings::load(&data_dir.join("settings.json"))?;
+        let (settings_file, library_file) =
+            (data_dir.join("settings.json"), data_dir.join("library.json"));
+        let had_settings = settings_file.exists();
+        let mut settings = Settings::load(&settings_file)?;
+        let mut library = Library::open(&library_file)?;
+        let dir = settings.recordings_dir.as_deref().unwrap_or(default_recordings_dir);
+        let has_videos = files_in(dir).any(|p| library::is_ours(&p));
+        // Nobody starts out with recordings, so a file that isn't there was lost.
+        if has_videos && !library_file.exists() && !library.is_damaged() {
+            log::warn!("the list of recordings is missing");
+            // If it can't be saved, the next start finds it missing again.
+            if let Err(e) = library.set_damaged() {
+                log::warn!("could not note that down: {e}");
+            }
+        }
+        if !had_settings && (has_videos || !library.is_empty()) {
+            log::warn!("the settings are missing");
+            settings.limits_lost = true;
+        }
+        if (had_settings || settings.limits_lost) && !settings_file.exists() {
+            // If this fails, the next start finds them missing.
+            if let Err(e) = settings.save(&settings_file) {
+                log::warn!("could not save the recovered settings: {e}");
+            }
+        }
         let this = Self {
             data_dir: data_dir.to_owned(),
             default_recordings_dir: default_recordings_dir.to_owned(),
@@ -210,7 +234,7 @@ impl Controller {
             open_game: Mutex::default(),
             session_game: Mutex::default(),
             settings: Mutex::new(settings),
-            library: Mutex::new(Library::open(&data_dir.join("library.json"))?),
+            library: Mutex::new(library),
             searched: AtomicBool::default(),
             making_thumbnail: Mutex::default(),
             taking_sound: Mutex::default(),
@@ -884,13 +908,20 @@ impl Controller {
         !self.searched.load(SeqCst)
     }
 
-    /// The player has read that. The limits apply again from the next recording on. Not before every
-    /// video is listed, because a favorite that turns up later would have no star.
+    /// The player has read that, or that the limits were lost with the settings. The limits apply again
+    /// from the next recording on. Not before every video is listed, because a favorite that turns up
+    /// later would have no star.
     pub fn accept_library(&self) -> Result<()> {
         if self.is_searching() {
             return Err(Error::Searching);
         }
-        lock(&self.library).accept()
+        if self.settings().limits_lost {
+            self.note(|s| s.limits_lost = false)?;
+        }
+        if self.library_damaged() {
+            lock(&self.library).accept()?;
+        }
+        Ok(())
     }
 
     /// Deletes all of them that can be, and returns what was in the way of the others.
@@ -951,6 +982,7 @@ impl Controller {
             let mut new = edit(&settings)?.sanitized();
             // The window may not have heard yet of what the recorder noted down here.
             new.started |= settings.started;
+            new.limits_lost = settings.limits_lost;
             new.picture_chosen = settings.picture_chosen || new.picture() != settings.picture();
             new.wayland_token = settings.wayland_token.clone();
             // These go together with the file in the game's folder, and have methods of their own.
@@ -967,12 +999,13 @@ impl Controller {
             new.save(&self.data_dir.join("settings.json"))?;
             (std::mem::replace(&mut *settings, new.clone()), new)
         };
+        // Before the limits: what is found may have to be kept from them.
+        if new.recordings_dir != old.recordings_dir {
+            self.find_old_recordings();
+        }
         let limits = |s: &Settings| (s.storage_limit_gb, s.highlight_limit_gb);
         if limits(&new) != limits(&old) {
             self.enforce_limit();
-        }
-        if new.recordings_dir != old.recordings_dir {
-            self.find_recordings();
         }
         self.apply_settings()
     }
@@ -1267,6 +1300,28 @@ impl Controller {
         self.adopt(self.unlisted());
     }
 
+    /// The same in a folder that was just chosen. Recordings that openclip doesn't know there are from
+    /// before it was installed again, say. Their stars are lost, and the limits may be too, so the
+    /// player is asked before anything is deleted.
+    fn find_old_recordings(&self) {
+        let files = self.unlisted();
+        if files.is_empty() {
+            return;
+        }
+        // Nobody can confirm that while some are still missing.
+        let searched = self.searched.swap(false, SeqCst);
+        if let Err(e) = lock(&self.library).set_damaged() {
+            log::warn!("could not note down that stars may be missing: {e}");
+        }
+        if let Err(e) = self.note(|s| s.limits_lost = true) {
+            log::warn!("could not note down that the limits may be wrong: {e}");
+        }
+        self.adopt(files);
+        if searched {
+            self.searched.store(true, SeqCst);
+        }
+    }
+
     /// The files in the folder that should be in the library. While something is being recorded,
     /// its unfinished file is one of them.
     pub fn unlisted(&self) -> Vec<PathBuf> {
@@ -1307,8 +1362,12 @@ impl Controller {
         }
     }
 
+    /// Deletes nothing while the limits may not be the player's own.
     fn enforce_limit(&self) {
         let settings = self.settings();
+        if settings.limits_lost {
+            return;
+        }
         let limits =
             [(settings.storage_limit_bytes(), false), (settings.highlight_limit_bytes(), true)];
         for (limit, highlights) in limits {
@@ -2470,6 +2529,150 @@ mod tests {
         assert_eq!(c.recordings().len(), 3);
         c.accept_library().unwrap();
         assert!(!c.library_damaged());
+    }
+
+    /// Three clips and no limits, and then `harm` has been at openclip's own folder.
+    fn without_limits(harm: impl Fn(&Path)) -> TempDir {
+        let (dir, c, _) = filming();
+        let none = Settings { storage_limit_gb: 0, highlight_limit_gb: 0, ..c.settings() };
+        c.update_settings(none).unwrap();
+        c.start().unwrap();
+        for _ in 0..3 {
+            c.save_clip().unwrap();
+        }
+        drop(c);
+        harm(&dir.path().join("data"));
+        dir
+    }
+
+    fn rewrite(file: PathBuf, change: impl Fn(&str) -> String) {
+        fs::write(&file, change(&fs::read_to_string(&file).unwrap())).unwrap();
+    }
+
+    type Harm = (&'static str, fn(&Path));
+
+    #[test]
+    fn lost_settings_delete_nothing() {
+        let harms: [Harm; 5] = [
+            ("cut off", |d| rewrite(d.join("settings.json"), |t| t[..40].into())),
+            ("cut off in a limit", |d| {
+                rewrite(d.join("settings.json"), |t| {
+                    t[..t.find("\"highlight_limit_gb\"").unwrap() + 23].into()
+                })
+            }),
+            ("not text", |d| fs::write(d.join("settings.json"), [0xff; 900]).unwrap()),
+            ("odd limit", |d| {
+                rewrite(d.join("settings.json"), |t| {
+                    t.replace("\"storage_limit_gb\": 0", "\"storage_limit_gb\": \"none\"")
+                })
+            }),
+            ("missing", |d| fs::remove_file(d.join("settings.json")).unwrap()),
+        ];
+        for (what, harm) in harms {
+            let dir = without_limits(harm);
+            for start in ["first", "second"] {
+                let c = reopen(&dir);
+                // The window sends all settings along with a change.
+                c.update_settings(Settings { toured: true, ..Settings::default() }).unwrap();
+                overflow(&c);
+                assert_eq!(c.recordings().len(), 3, "{what}, {start} start");
+            }
+            let c = reopen(&dir);
+            c.accept_library().unwrap();
+            overflow(&c);
+            assert_eq!(c.recordings().len(), 1, "{what}: the limit works again");
+        }
+    }
+
+    #[test]
+    fn settings_that_were_cut_off_keep_what_can_be_read() {
+        let dir = without_limits(|d| {
+            rewrite(d.join("settings.json"), |t| {
+                let t = t.replace("\"F8\"", "\"F6\"");
+                t[..t.find("\"saved_popup\"").unwrap()].into()
+            });
+        });
+        let c = reopen(&dir);
+        let s = c.settings();
+        assert_eq!((s.storage_limit_gb, s.highlight_limit_gb), (0, 0));
+        assert_eq!(s.clip_hotkey, "F6");
+        assert!(!s.limits_lost, "both limits could be read");
+        drop(c);
+        assert!(!reopen(&dir).settings().limits_lost);
+    }
+
+    #[test]
+    fn a_missing_library_waits_for_the_player() {
+        let (dir, _) = damaged(|text| text.into());
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        for _ in 0..2 {
+            let c = reopen(&dir);
+            overflow(&c);
+            assert_eq!(c.recordings().len(), 3);
+            assert!(c.library_damaged());
+        }
+    }
+
+    #[test]
+    fn a_reinstall_in_the_same_folder_deletes_nothing() {
+        let (dir, favorite) = damaged(|text| text.into());
+        fs::remove_dir_all(dir.path().join("data")).unwrap();
+        let c = reopen(&dir);
+        assert!(c.library_damaged() && c.settings().limits_lost);
+        overflow(&c);
+        assert!(favorite.is_file());
+    }
+
+    #[test]
+    fn choosing_the_old_folder_after_a_reinstall_deletes_nothing() {
+        let (dir, favorite) = damaged(|text| text.into());
+        let (data, videos) = (dir.path().join("data"), dir.path().join("videos"));
+        fs::remove_dir_all(&data).unwrap();
+        let c = open(&data, &dir.path().join("usual")).unwrap();
+        assert!(!c.library_damaged() && !c.settings().limits_lost, "looks new");
+        // A new limit in the same change would delete right away.
+        let old = Settings { recordings_dir: Some(videos), storage_limit_gb: 20, ..c.settings() };
+        let _ = c.update_settings(old);
+        assert_eq!(c.recordings().len(), 3);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+        assert!(c.library_damaged() && c.settings().limits_lost);
+        c.accept_library().unwrap();
+        overflow(&c);
+        assert_eq!(c.recordings().len(), 1, "the limit works again");
+    }
+
+    #[test]
+    fn an_empty_folder_asks_nothing() {
+        let (dir, c, _) = controller();
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let _ = c.update_settings(Settings { recordings_dir: Some(other), ..c.settings() });
+        assert!(!c.library_damaged() && !c.settings().limits_lost);
+    }
+
+    #[test]
+    fn opens_when_a_missing_library_cannot_be_written() {
+        let (dir, _) = damaged(|text| text.into());
+        let file = dir.path().join("data/library.json");
+        fs::remove_file(&file).unwrap();
+        // Something in the way of the new file, as a full drive would be.
+        fs::create_dir(file.with_extension("json.tmp")).unwrap();
+        let (data, videos) = (dir.path().join("data"), dir.path().join("videos"));
+        assert!(Controller::open(&data, &videos).unwrap().library_damaged());
+    }
+
+    #[test]
+    fn nobody_is_asked_while_everything_is_there() {
+        let (dir, c, _) = filming();
+        c.start().unwrap();
+        for _ in 0..3 {
+            c.save_clip().unwrap();
+        }
+        drop(c);
+        let c = reopen(&dir);
+        overflow(&c);
+        assert_eq!(c.recordings().len(), 1);
     }
 
     #[test]

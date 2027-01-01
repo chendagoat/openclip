@@ -5,7 +5,7 @@
   import { byDay, displayTitle, duration, size } from "./format";
   import { find, gamesIn } from "./find";
   import { offered } from "./games";
-  import { discord, spoken, warnings } from "./effects";
+  import { discord, lost, spoken, warnings } from "./effects";
   import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
   import CloudPage from "./CloudPage.svelte";
@@ -85,6 +85,7 @@
 
   // One thing at a time: the tour, the notice, and then the question.
   const calm = $derived(!!snap?.settings.toured && !touring && !open);
+  const gone = $derived(snap && lost(snap));
   const notice = $derived(!!snap?.settings.cs2_highlights && !snap.settings.cs2_told);
   const offer = $derived(snap && offered(snap));
   const playing = $derived(snap?.games.some((g) => g.state === "connected"));
@@ -348,13 +349,12 @@
           {#if snap.status.retrying}openclip goes on trying to turn the recorder back on.{/if}
         </div>
       {/if}
-      {#if snap.library_damaged}
+      {#if gone}
         <div class="notice settle" role="status">
-          <strong>The list of your recordings was damaged.</strong>
-          Your videos are still here, but some may have lost their name or their star. Star your favorites
-          again before you continue. Until then, openclip deletes nothing to make room.
+          <strong>{gone.strong}</strong>
+          {gone.text}
           <button class="button" disabled={snap.searching} onclick={() => attempt(api.acceptLibrary)}>
-            {snap.searching ? "Finding your videos…" : "My favorites have their star, continue"}
+            {snap.searching ? "Finding your videos…" : gone.button}
           </button>
         </div>
       {/if}

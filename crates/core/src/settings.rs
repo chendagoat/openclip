@@ -41,6 +41,10 @@ pub struct Settings {
     pub microphone_device: Option<Microphone>,
     pub clip_hotkey: String,
     pub session_hotkey: String,
+    /// The limits were lost with a damaged or missing file, and the player hasn't said yet that the
+    /// ones here are right. Until then they delete nothing. Written before the limits, so a file that
+    /// was cut off after them still says so.
+    pub limits_lost: bool,
     /// 0 means no limit.
     pub storage_limit_gb: u32,
     /// What copies for Discord have to fit in: 20, which everyone can send since August 2026, or 10.
@@ -92,6 +96,7 @@ impl Default for Settings {
             microphone_device: None,
             clip_hotkey: "F8".into(),
             session_hotkey: "F9".into(),
+            limits_lost: false,
             storage_limit_gb: 50,
             discord_limit_mb: 20,
             start_buffer_on_launch: true,
@@ -112,23 +117,38 @@ impl Default for Settings {
     }
 }
 
+/// The settings that decide what is deleted.
+const LIMITS: [&str; 2] = ["storage_limit_gb", "highlight_limit_gb"];
+
 impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
-        Ok(store::load_or(path, Self::rescued)?.sanitized())
+        Ok(store::load_or_recover(path, Self::recovered)?.sanitized())
     }
 
     /// What can be read of settings that can't be read as a whole, as when a newer openclip wrote
     /// them. One odd value must not reset the folder, the hotkeys and everything else.
-    fn rescued(text: &str) -> Self {
+    /// Of a file that was cut off, the fields before that place come back.
+    fn recovered(text: &str) -> Self {
         let mut settings = Self::default();
-        let all: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(text).unwrap_or_default();
+        let whole = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text);
+        // A whole file without a limit is from an openclip that didn't have it yet.
+        let mut lost =
+            whole.is_err() && LIMITS.iter().any(|l| store::field::<u32>(text, l).is_none());
+        let all = whole.unwrap_or_else(|_| {
+            let known = serde_json::to_value(&settings).unwrap_or_default();
+            let names = known.as_object().into_iter().flat_map(|all| all.keys());
+            names.filter_map(|name| Some((name.clone(), store::field(text, name)?))).collect()
+        });
         for (name, value) in all {
             match settings.with([(name.clone(), value)].into_iter().collect()) {
                 Ok(with) => settings = with,
-                Err(e) => log::warn!("the setting {name} goes back to its default: {e}"),
+                Err(e) => {
+                    log::warn!("the setting {name} goes back to its default: {e}");
+                    lost |= LIMITS.contains(&name.as_str()) || name == "limits_lost";
+                }
             }
         }
+        settings.limits_lost |= lost;
         settings
     }
 
@@ -249,7 +269,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{not json").unwrap();
-        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        let lost = Settings { limits_lost: true, ..Default::default() };
+        assert_eq!(Settings::load(&path).unwrap(), lost);
         let kept = std::fs::read_to_string(dir.path().join("settings.json.corrupt")).unwrap();
         assert_eq!(kept, "{not json");
     }
@@ -265,6 +286,7 @@ mod tests {
         assert_eq!((s.capture, s.fps), (CaptureMode::Game, 60));
         assert_eq!((s.bitrate_kbps, s.clip_hotkey.as_str(), s.toured), (40_000, "F6", true));
         assert_eq!(s.recordings_dir, Some("E:/clips".into()));
+        assert!(!s.limits_lost, "nothing is wrong with the limits");
         let kept = std::fs::read_to_string(dir.path().join("settings.json.corrupt")).unwrap();
         assert_eq!(kept, text);
     }

@@ -1,6 +1,6 @@
 use crate::{store, Error, Result};
 use chrono::{DateTime, Utc};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -58,7 +58,7 @@ impl Index {
     fn recovered(text: &str) -> Self {
         let mut recordings: Vec<Recording> = Vec::new();
         for fields in text.split("\"path\":").skip(1) {
-            let Some(path) = first_value::<PathBuf>(fields) else { continue };
+            let Some(path) = store::first_value::<PathBuf>(fields) else { continue };
             if recordings.iter().any(|r| r.path == path) {
                 continue;
             }
@@ -68,34 +68,23 @@ impl Index {
             recordings.push(Recording {
                 // Numbers start over, and the thumbnails with them.
                 id: recordings.len() as u64 + 1,
-                title: field(fields, "title").unwrap_or(name),
-                kind: field(fields, "kind").or_else(|| kind_of(&path)).unwrap_or(Kind::Clip),
-                created_at: field(fields, "created_at").or(made).unwrap_or_else(Utc::now),
-                duration_ms: field(fields, "duration_ms").unwrap_or(0),
+                title: store::field(fields, "title").unwrap_or(name),
+                kind: store::field(fields, "kind").or_else(|| kind_of(&path)).unwrap_or(Kind::Clip),
+                created_at: store::field(fields, "created_at").or(made).unwrap_or_else(Utc::now),
+                duration_ms: store::field(fields, "duration_ms").unwrap_or(0),
                 size_bytes: file
                     .map(|f| f.len())
-                    .or_else(|| field(fields, "size_bytes"))
+                    .or_else(|| store::field(fields, "size_bytes"))
                     .unwrap_or(0),
-                favorite: field(fields, "favorite").unwrap_or(false),
-                game: field(fields, "game"),
-                undecided: field(fields, "undecided").unwrap_or(false),
+                favorite: store::field(fields, "favorite").unwrap_or(false),
+                game: store::field(fields, "game"),
+                undecided: store::field(fields, "undecided").unwrap_or(false),
                 path,
             });
         }
         log::warn!("recovered {} recordings from the damaged library", recordings.len());
         Self { next_id: 0, recordings, damaged: true }
     }
-}
-
-fn field<T: DeserializeOwned>(fields: &str, name: &str) -> Option<T> {
-    first_value(fields.split_once(&format!("\"{name}\":"))?.1)
-}
-
-/// The JSON value that `text` begins with. One that goes up to the very end may have been cut off.
-fn first_value<T: DeserializeOwned>(text: &str) -> Option<T> {
-    let mut values = serde_json::Deserializer::from_str(text).into_iter();
-    let value = values.next()?.ok()?;
-    (values.byte_offset() < text.len()).then_some(value)
 }
 
 /// The list of recordings, saved after every change.
@@ -120,10 +109,20 @@ impl Library {
         Ok(library)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.index.recordings.is_empty()
+    }
+
     /// Whether stars may be missing because the file was damaged, and the player hasn't said yet
     /// that it may go on. Until then [`Self::enforce_limit`] deletes nothing.
     pub fn is_damaged(&self) -> bool {
         self.index.damaged
+    }
+
+    /// The file was missing or didn't have every recording, and their stars with it.
+    pub fn set_damaged(&mut self) -> Result<()> {
+        self.index.damaged = true;
+        self.save()
     }
 
     /// The player knows that stars may be missing, so limits apply again.

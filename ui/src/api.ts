@@ -51,6 +51,8 @@ export interface Settings {
   microphone_device: Microphone | null;
   clip_hotkey: string;
   session_hotkey: string;
+  /** The limits were lost with the settings file, and delete nothing until the player has read that. */
+  readonly limits_lost: boolean;
   storage_limit_gb: number;
   /** What copies for Discord have to fit in. */
   discord_limit_mb: number;
@@ -181,7 +183,7 @@ export const api = {
   openGeode: () => invoke("open_geode"),
   closeGameNotice: () => invoke("close_game_notice"),
   closeFirstHighlights: () => invoke("close_first_highlights"),
-  /** Lets the storage limits delete again after the library was damaged. */
+  /** Lets the storage limits delete again after the library was damaged or the limits were lost. */
   acceptLibrary: () => invoke("accept_library"),
   keepUndecided: () => invoke("keep_undecided"),
   deleteUndecided: () => invoke("delete_undecided"),
