@@ -79,12 +79,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Get openclip's part of Geometry Dash
-        uses: actions/download-artifact@v4
-        with: { name: geometry-dash, path: target/geometry-dash }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
+      # After the cache, which deletes loose files in target if it isn't an exact match.
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       # Windows PowerShell, the one every PC has.
       - name: Build the installer
         shell: powershell
@@ -110,12 +111,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Get openclip's part of Geometry Dash
-        uses: actions/download-artifact@v4
-        with: { name: geometry-dash, path: target/geometry-dash }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
+      # After the cache, which deletes loose files in target if it isn't an exact match.
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       - name: Install what the build needs
         run: |
           sudo apt-get update
@@ -148,13 +150,14 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-latest' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Get openclip's part of Geometry Dash
-        uses: actions/download-artifact@v4
-        with: { name: geometry-dash, path: target/geometry-dash }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true, key: '${{ matrix.arch }}' }
+      # After the cache, which deletes loose files in target if it isn't an exact match.
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       - run: brew install simde nasm pkgconf
       - uses: actions/cache/restore@v4
         id: downloads
