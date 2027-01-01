@@ -1,6 +1,6 @@
 use crate::{
     capture::{self, Screen, Source, System, Value},
-    Error, Result,
+    turns, Error, Result,
 };
 use libobs_wrapper::{
     capabilities::{EncoderTypeInfo, ListValue, ObsCapabilities, PropertyKind},
@@ -173,6 +173,7 @@ impl ObsRecorder {
         self.screen = Screen::main(); // it may have changed since last time
         self.context.reset_video(video_info(&self.config.settings, &self.screen))?;
         let picture = self.build_scene()?;
+        self.sound_gets_turns(true);
 
         let capabilities = self.context.capabilities()?;
         let audio_type = capabilities
@@ -301,9 +302,18 @@ impl ObsRecorder {
         missed(before, now)
     }
 
+    /// See [`turns`]. Only while recording, or OBS would mix sound for nothing.
+    fn sound_gets_turns(&self, on: bool) {
+        let change = if on { turns::begin } else { turns::end };
+        if let Err(e) = self.scene.runtime().run_with_obs_result(change) {
+            log::warn!("the sound may fall behind on a slow computer: {e}");
+        }
+    }
+
     /// Lets go of the screen and the microphone. OBS can't stop drawing altogether, so it draws
     /// next to nothing until the next start.
     fn rest(&mut self) {
+        self.sound_gets_turns(false);
         if let Err(e) = self.scene.clear() {
             log::warn!("could not let go of the screen: {e}");
         }
