@@ -134,13 +134,16 @@ jobs:
           key: ${{ steps.downloads.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with: { name: 'openclip-mac-${{ runner.arch }}', path: target/release/bundle/dmg/*.dmg, retention-days: 30 }
+      # Pull requests are where the Mac app is tested. On main there is only the release to build.
       - name: Install the app and save a clip
+        if: github.event_name == 'pull_request'
         run: |
           hdiutil attach -nobrowse -mountpoint /tmp/openclip target/release/bundle/dmg/*.dmg
           ditto /tmp/openclip/openclip.app /Applications/openclip.app
           hdiutil detach /tmp/openclip
           ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip
       - run: cargo test --workspace --release --locked --no-fail-fast
+        if: github.event_name == 'pull_request'
         env:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
@@ -149,7 +152,7 @@ jobs:
   # installer. It stays a draft until someone publishes it on GitHub, and only then does openclip
   # tell people about it.
   release:
-    # The Mac app joins once its own tests pass. Windows and Linux don't wait for a fix there.
+    # GitHub doesn't always have a Mac to build on. The draft then goes ahead without that kind.
     if: >-
       always() && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
       needs.windows.result == 'success' && needs.linux-packages.result == 'success'
@@ -162,7 +165,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { path: installers, merge-multiple: true, pattern: 'openclip-[sl]*' }
       - uses: actions/download-artifact@v4
-        if: needs.macos.result == 'success'
         with: { path: installers, merge-multiple: true, pattern: 'openclip-mac-*' }
       # The same names every time, so the download buttons in the README always get the latest version.
       - run: |
@@ -170,10 +172,8 @@ jobs:
           mv openclip_*_x64-setup.exe openclip-windows-x64-setup.exe
           mv openclip_*_amd64.deb openclip-linux-ubuntu.deb
           mv openclip_*_x86_64.AppImage openclip-linux.AppImage
-          if ls *.dmg; then
-            mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg
-            mv openclip_*_x86_64.dmg openclip-mac-intel.dmg
-          fi
+          if ls openclip_*_arm64.dmg; then mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg; fi
+          if ls openclip_*_x86_64.dmg; then mv openclip_*_x86_64.dmg openclip-mac-intel.dmg; fi
       - name: Draft the release, unless this version is out already
         run: |
           tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
@@ -181,4 +181,4 @@ jobs:
             false) echo "$tag is out. Raise the version in Cargo.toml for a new one."; exit 0 ;;
             true) gh release delete "$tag" --yes ;;
           esac
-          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "openclip ${tag#v}" --generate-notes installers/*
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "openclip ${tag#v}" --notes-file docs/release-notes.md installers/*
