@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Settings, Snapshot } from "./api";
-import { discord, effects, folderEffect, highlightDelay, highlightLimit, lighter, movedMessage, spoken, warnings } from "./effects";
+import { around, discord, effects, folderEffect, highlightDelay, highlightLimit, lighter, movedMessage, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -36,6 +36,8 @@ test("says which games turn the recorder on too", () => {
 
 test("Discord hears nothing until it may", () => {
   expect(effects(settings, 0).discord).toContain("hears nothing");
+  expect(effects({ ...settings, saved_popup: true }, 0).popup).toContain("no sound");
+  expect(effects({ ...settings, saved_popup: false }, 0).popup).not.toContain("no sound");
   expect(effects({ ...settings, discord_presence: true }, 0).discord).toContain("for which game");
 });
 
@@ -70,6 +72,13 @@ test("the game alone", () => {
   expect(effects({ ...s, capture: "screen" }, 0).game).toContain("everything");
 });
 
+test("keeps as much around a moment as there is room for", () => {
+  expect(around(30, 15, 10)).toEqual({ before: 15, after: 10 });
+  expect(around(15, 15, 10)).toEqual({ before: 5, after: 6.75 });
+  expect(around(15, 15, 4)).toEqual({ before: 7.75, after: 4 });
+  expect(around(5, 15, 10)).toEqual({ before: 5, after: 4 });
+});
+
 test("how late highlights are saved", () => {
   expect([15, 30, 300].map((b) => highlightDelay(b, 5))).toEqual([6.75, 21.5, 290]);
   expect([highlightDelay(30, 15), highlightDelay(5, 5)]).toEqual([11.5, 4]);
@@ -83,15 +92,15 @@ test("says what the highlights' limit does", () => {
 test("says what a Discord copy will look like", () => {
   expect(discord(15_000, 40e6, false, 10).effect).toContain("sharp");
   expect(discord(30_000, 75e6, false, 10).effect).toContain("softer");
-  expect(discord(30_000, 75e6, false, 25).effect).toContain("sharp");
+  expect(discord(30_000, 75e6, false, 20).effect).toContain("sharp");
   expect(discord(4_000, 9e6, false, 10).effect).toContain("as it is");
   expect(discord(4_000, 9e6, true, 10).effect).toContain("sharp");
   expect(discord(250_000, 1e9, false, 10).fits).toBe(true);
   expect(discord(252_000, 1e9, false, 10)).toEqual({
     fits: false,
-    effect: "Too long for that. Cut it to 4 minutes.",
+    effect: "Cut it to 4 minutes.",
   });
-  expect(discord(600_000, 1e9, false, 25).fits).toBe(true);
+  expect(discord(480_000, 1e9, false, 20).fits).toBe(true);
 });
 
 test("says how moving recordings went", () => {

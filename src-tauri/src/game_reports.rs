@@ -387,7 +387,9 @@ fn work(
                 Ok(Some((report, at))) => {
                     last_reports.insert(report.game(), at);
                     controller.add_moments(match &report {
-                        Report::Cs2(report) => detector.kills(report, at),
+                        Report::Cs2(report) => {
+                            detector.kills(report, at, controller.settings().cs2)
+                        }
                         Report::GeometryDash(report) => report.moment(at).into_iter().collect(),
                     });
                 }
@@ -539,7 +541,17 @@ mod tests {
     }
 
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        // The tests run side by side, and the system may offer one that another test is about to use.
+        static GIVEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+        loop {
+            let found = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = found.local_addr().unwrap().port();
+            let mut given = GIVEN.lock().unwrap();
+            if !given.contains(&port) {
+                given.push(port);
+                return port;
+            }
+        }
     }
 
     fn pc(last_played: &str) -> Pc {
@@ -574,6 +586,15 @@ mod tests {
         fn report(&self, kills: u32) -> String {
             let secret = self.controller.settings().cs2_secret.unwrap();
             post(self.port, &body(&secret, kills))
+        }
+
+        /// It is free a moment after closing, and not at once.
+        fn wait_for_address(&self) {
+            let since = Instant::now();
+            while std::net::TcpListener::bind(("127.0.0.1", self.port)).is_err() {
+                assert!(since.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
 
         fn wait_for(&self, state: State) {
@@ -688,6 +709,7 @@ mod tests {
         }
         // The game was removed. It may still be open, or come back.
         pc.games.close();
+        pc.wait_for_address();
         fs::remove_file(pc.dir.path().join("Steam/steamapps/appmanifest_730.acf")).unwrap();
         pc.games.set_up();
         assert_eq!(pc.on(), Some(true));
@@ -896,11 +918,7 @@ mod tests {
         pc.games.close();
         pc.games.close();
         assert!(since.elapsed() < Duration::from_secs(5));
-        let since = Instant::now();
-        while std::net::TcpListener::bind(("127.0.0.1", pc.port)).is_err() {
-            assert!(since.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        pc.wait_for_address();
     }
 
     #[test]

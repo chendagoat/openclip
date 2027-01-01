@@ -1,8 +1,9 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
-  import { onDestroy } from "svelte";
+  import { onDestroy, setContext } from "svelte";
   import { api, type Microphone, type Moved, type Settings, type Snapshot } from "./api";
   import { effects, folderEffect, lighter, movedMessage } from "./effects";
+  import { fits } from "./find";
   import { duration, hotkey } from "./format";
   import { highlighted } from "./games";
   import Choice from "./Choice.svelte";
@@ -10,20 +11,26 @@
   import Limit from "./Limit.svelte";
   import Menu from "./Menu.svelte";
   import Row from "./Row.svelte";
+  import Search from "./Search.svelte";
   import Strip from "./Strip.svelte";
   import Switch from "./Switch.svelte";
+  import UpdateButton from "./UpdateButton.svelte";
 
   interface Props {
     snap: Snapshot;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
     say: (message: { text: string; note?: string; bad?: boolean }) => void;
     onreplay: () => void;
+    /** Where to search. */
+    field?: HTMLInputElement;
   }
-  let { snap, attempt, say, onreplay }: Props = $props();
+  let { snap, attempt, say, onreplay, field = $bindable() }: Props = $props();
   const s = $derived(snap.settings);
+  let sought = $state("");
+  setContext("sought", () => sought); // every row sees for itself whether it fits
   let listening = $state<"clip_hotkey" | "session_hotkey">();
   const light = $derived(lighter(s));
-  const does = $derived(effects(s, snap.total_bytes, highlighted(snap)));
+  const does = $derived(effects(s, snap.total_bytes, highlighted(snap), snap.windows));
 
   const set = (change: Partial<Settings>) => attempt(() => api.changeSettings(change));
 
@@ -128,7 +135,11 @@
 
 <svelte:window {onkeydown} onblur={stopListening} />
 
-<h1 class="settle">Settings</h1>
+<header class="settle">
+  <h1>Settings</h1>
+  <Search label="Search settings" bind:value={sought} bind:field onfocus={stopListening} />
+</header>
+<div class={{ finding: sought.trim() }}>
 {#if snap.status.restart_needed}
   <p class="later settle">Your changes start once this session ends.</p>
 {/if}
@@ -136,7 +147,7 @@
 <section class="group settle" style:--i={1}>
   <h2>Clips</h2>
   <div>
-    <Row name="Clip length" effect={does.length}>
+    <Row name="Clip length" also="clips buffer seconds minutes memory" effect={does.length}>
       <Choice
         label="Clip length"
         value={s.buffer_seconds}
@@ -145,11 +156,18 @@
         onchange={(buffer_seconds) => set({ buffer_seconds })}
       />
     </Row>
-    <Row name="Recorder on at start" effect={does.launch}>
+    <Row name="Recorder on at start" also="clips launch open automatically" effect={does.launch}>
       <Switch
         label="Record as soon as openclip opens"
         checked={s.start_buffer_on_launch}
         onchange={(start_buffer_on_launch) => set({ start_buffer_on_launch })}
+      />
+    </Row>
+    <Row name="Show when it's saved" also="clips popup notification message corner silent" effect={does.popup}>
+      <Switch
+        label="Show when a clip is saved"
+        checked={s.saved_popup}
+        onchange={(saved_popup) => set({ saved_popup })}
       />
     </Row>
   </div>
@@ -158,15 +176,16 @@
 <section class="group settle" style:--i={2}>
   <h2>Hotkeys</h2>
   <div>
-    {#if snap.wayland}
+    {#if snap.wayland && fits("hotkeys keys keyboard shortcut save clip record session", sought)}
       <p class="wayland muted">
         Your desktop handles hotkeys itself. In its keyboard settings, add a shortcut that runs
         <code>openclip --save-clip</code> and one that runs <code>openclip --toggle-session</code>.
       </p>
-    {:else}
+    {:else if !snap.wayland}
       {#each [["Save clip", "clip_hotkey", does.clipKey], ["Record session", "session_hotkey", does.sessionKey]] as const as [name, key, result]}
         <Row
           {name}
+          also="hotkeys keys keyboard shortcut button"
           effect={listening === key ? "Hold Ctrl, Alt or Shift for a combination. Esc leaves it as it was." : result}
         >
           <button
@@ -186,7 +205,7 @@
   <h2>Picture</h2>
   <div>
     {#if snap.windows}
-      <Row name="What to record" effect={does.capture}>
+      <Row name="What to record" also="picture capture window fullscreen screen game" effect={does.capture}>
         <span class="spot" data-tour="capture">
           <Choice
             label="What to record"
@@ -197,12 +216,12 @@
         </span>
       </Row>
     {/if}
-    <Row name="On a slower PC" effect={light ? "Records in 720p at 30 frames per second, for a fraction of the work, memory and space." : "openclip records as lightly as it can. Raise anything below if your PC has room to spare."}>
+    <Row name="On a slower PC" also="picture lighter low end performance fps lag" effect={light ? "Records in 720p at 30 frames per second, for a fraction of the work, memory and space." : "openclip records as lightly as it can. Raise anything below if your PC has room to spare."}>
       <button class="button" disabled={!light} onclick={() => light && set(light)}>
         {light ? "Record lighter" : "Recording lighter"}
       </button>
     </Row>
-    <Row name="Resolution" effect={does.height}>
+    <Row name="Resolution" also="picture size 720p 1080p 1440p 4k" effect={does.height}>
       <Choice
         label="Resolution"
         value={s.output_height}
@@ -211,7 +230,7 @@
         onchange={(output_height) => set({ output_height })}
       />
     </Row>
-    <Row name="Frames per second" effect={does.fps}>
+    <Row name="Frames per second" also="picture fps frame rate 30 60 120 smooth" effect={does.fps}>
       <Choice
         label="Frame rate"
         value={s.fps}
@@ -219,7 +238,7 @@
         onchange={(fps) => set({ fps })}
       />
     </Row>
-    <Row name="Quality, in megabits" effect={does.quality}>
+    <Row name="Quality, in megabits" also="picture bitrate mbps" effect={does.quality}>
       <Choice
         label="Quality"
         value={s.bitrate_kbps}
@@ -234,7 +253,7 @@
 <section class="group settle" style:--i={4}>
   <h2>Sound</h2>
   <div>
-    <Row name="Game sound" effect={does.game}>
+    <Row name="Game sound" also="sound audio volume" effect={does.game}>
       <Switch
         label="Game sound"
         checked={s.game_audio}
@@ -244,6 +263,7 @@
     {#if snap.windows && s.game_audio && s.capture === "game"}
       <Row
         name="Whose sound"
+        also="sound audio music voice chat discord only the game"
         effect={s.only_game_audio
           ? "Turn this back to Everything if you want your friends' voices in clips."
           : "Choose Only the game to leave out music and voice chat."}
@@ -258,6 +278,7 @@
     {/if}
     <Row
       name="Microphone"
+      also="sound audio mic voice headset"
       effect={unplugged
         ? `${s.microphone_device!.name} isn't plugged in. Your voice is missing until it is.`
         : does.mic}
@@ -305,6 +326,7 @@
   <div>
     <Row
       name="Recordings folder"
+      also="storage location path drive move videos"
       effect={snap.moving === null
         ? folderEffect(snap.elsewhere)
         : "You can keep playing. Each one stays where it was until it's safe in the new folder."}
@@ -340,7 +362,7 @@
         </div>
       {/if}
     </Row>
-    <Row name="Space to use, in gigabytes" effect={does.limit}>
+    <Row name="Space to use, in gigabytes" also="storage gb limit disk drive delete" effect={does.limit}>
       <Limit
         label="Space to use"
         value={s.storage_limit_gb}
@@ -357,7 +379,12 @@
   <div>
     <Row
       name="Check for updates"
-      effect={looked ? `You have ${snap.version}, the newest version.` : does.updates}
+      also="openclip version new install github"
+      effect={snap.update
+        ? snap.update.installs
+          ? `Version ${snap.update.version} is out. openclip downloads it, closes, and opens again as the new one. Your clips and settings stay as they are.`
+          : `Version ${snap.update.version} is out. Get it from its page, and install it over this one.`
+        : looked ? `You have ${snap.version}, the newest version.` : does.updates}
     >
       <div class="updates">
         <Switch
@@ -366,9 +393,10 @@
           onchange={(check_updates) => set({ check_updates })}
         />
         {#if snap.update}
-          <button class="button" onclick={() => attempt(api.openUpdate)}>
-            Get {snap.update.version}
-          </button>
+          <UpdateButton {snap} {attempt} />
+          {#if snap.update.installs}
+            <button class="button quiet" onclick={() => attempt(api.openUpdate)}>What's new</button>
+          {/if}
         {:else}
           <button class="button quiet" disabled={checking} onclick={checkNow}>
             {checking ? "Checking" : "Check now"}
@@ -377,7 +405,7 @@
       </div>
     </Row>
     {#if snap.discord}
-      <Row name="Show on Discord" effect={does.discord}>
+      <Row name="Show on Discord" also="openclip presence status profile" effect={does.discord}>
         <Switch
           label="Show on Discord"
           checked={s.discord_presence}
@@ -385,11 +413,17 @@
         />
       </Row>
     {/if}
-    <Row name="Tour" effect="Points out each button again, one at a time.">
+    <Row name="Tour" also="openclip help guide" effect="Points out each button again, one at a time.">
       <button class="button" onclick={onreplay}>Replay tour</button>
     </Row>
   </div>
 </section>
+
+<p class="none muted" role="status">
+  Nothing here matches “{sought.trim()}”.
+  {#if snap.games.length}What openclip saves of each game is under Games.{/if}
+</p>
+</div>
 
 {#if snap.status.encoder}
   <p class="mono muted encoder">Encoder {snap.status.encoder}</p>
@@ -404,8 +438,24 @@
 <p class="mono muted encoder">Version {snap.version}</p>
 
 <style>
-  h1 {
+  header {
+    display: flex;
+    gap: 16px;
+    max-width: 848px;
     margin-bottom: 32px;
+  }
+  /* While searching, groups without a match go. */
+  .finding > :global(.group:not(:has(.row, .wayland))) {
+    display: none;
+  }
+  .none {
+    display: none;
+    max-width: 58ch;
+  }
+  .finding:not(:has(:global(.row), .wayland)) > .none {
+    display: block;
+  }
+  h1 {
     font-size: 30px;
     line-height: 1.2;
   }

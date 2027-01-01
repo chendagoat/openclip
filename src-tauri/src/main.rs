@@ -6,8 +6,10 @@ mod app;
 mod commands;
 mod game_reports;
 mod hotkeys;
+mod install;
 mod media_server;
 mod presence;
+mod saved;
 mod tray;
 mod update;
 

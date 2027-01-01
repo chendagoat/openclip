@@ -230,9 +230,11 @@ impl Library {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             entries => entries?,
         };
+        let listed: HashSet<PathBuf> =
+            self.index.recordings.iter().map(|r| r.path.clone()).collect();
         let mut strays = Vec::new();
         for path in entries.filter_map(|e| Some(e.ok()?.path())) {
-            if kind_of(&path).is_none() || self.index.recordings.iter().any(|r| r.path == path) {
+            if kind_of(&path).is_none() || listed.contains(&path) {
                 continue;
             }
             let Ok(size) = fs::metadata(&path).map(|m| m.len()) else { continue };

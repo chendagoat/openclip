@@ -4,13 +4,13 @@
 
 use crate::{
     games::Game,
-    highlights::{Moment, What},
+    highlights::{Around, Moment, What},
     steam::{self, Install},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// The number that Steam knows the game by.
@@ -19,8 +19,59 @@ const STEAM_ID: u32 = 730;
 pub const CONFIG_NAME: &str = "gamestate_integration_openclip.cfg";
 /// What the library calls the game.
 pub const NAME: &str = "Counter-Strike 2";
-/// The mode that openclip asks about before it keeps the highlights.
+/// The mode with so many kills that the player decides about its highlights.
 const DEATHMATCH: &str = "deathmatch";
+/// What the game calls Competitive, which Premier is too, and Wingman.
+const RANKED: [&str; 2] = ["competitive", "scrimcomp2v2"];
+
+/// Which kills become highlights, and how much around them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rules {
+    /// How many have to follow each other closely.
+    pub kills: u32,
+    /// Seconds before the first one.
+    pub before: u32,
+    /// Seconds after the last one.
+    pub after: u32,
+    /// Only Competitive, Premier and Wingman.
+    pub ranked_only: bool,
+    pub deathmatch: Deathmatch,
+}
+
+/// What happens to highlights from Deathmatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Deathmatch {
+    #[default]
+    Ask,
+    Keep,
+    Skip,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self { kills: 1, before: 5, after: 4, ranked_only: false, deathmatch: Deathmatch::Ask }
+    }
+}
+
+impl Rules {
+    pub(crate) fn sanitized(self) -> Self {
+        Self {
+            kills: self.kills.clamp(1, 5),
+            before: self.before.clamp(5, 30),
+            after: self.after.clamp(4, 10),
+            ..self
+        }
+    }
+
+    fn wants(self, mode: &str) -> bool {
+        if self.ranked_only {
+            return RANKED.contains(&mode);
+        }
+        mode != DEATHMATCH || self.deathmatch != Deathmatch::Skip
+    }
+}
 
 /// The parts of a report that matter here. Any of them may be missing, as in the game's menu.
 #[derive(Debug, Default, Deserialize)]
@@ -92,7 +143,7 @@ pub struct Detector {
 
 impl Detector {
     /// The kills that happened since the last report. `at` is when this one arrived.
-    pub fn kills(&mut self, report: &Report, at: Instant) -> Vec<Moment> {
+    pub fn kills(&mut self, report: &Report, at: Instant, rules: Rules) -> Vec<Moment> {
         let Some((map, now)) = report.own_kills() else {
             // Also while spectating: a grenade that kills after the player has died shows up only
             // when they are back, and by then nobody knows when that was.
@@ -106,12 +157,21 @@ impl Detector {
         };
         // More than a whole lobby between two reports isn't a count of kills.
         let new = usize::try_from(new).unwrap_or(0).min(64);
+        // Only now, so that kills are counted on even while the rules change.
+        if !rules.wants(&map.mode) {
+            return Vec::new();
+        }
         let kill = Moment {
             at,
             game: Game::Cs2,
             what: What::Kill,
             place: map_title(&map.name),
-            ask: map.mode == DEATHMATCH,
+            ask: map.mode == DEATHMATCH && rules.deathmatch == Deathmatch::Ask,
+            around: Around {
+                before: Duration::from_secs(rules.before.into()),
+                after: Duration::from_secs(rules.after.into()),
+            },
+            at_least: rules.kills as usize,
         };
         vec![kill; new]
     }
@@ -197,7 +257,10 @@ mod tests {
     fn kills(reports: &[String]) -> Vec<usize> {
         let mut detector = Detector::default();
         let read = |r: &String| Report::read(r.as_bytes(), "secret").unwrap();
-        reports.iter().map(|r| detector.kills(&read(r), Instant::now()).len()).collect()
+        reports
+            .iter()
+            .map(|r| detector.kills(&read(r), Instant::now(), Rules::default()).len())
+            .collect()
     }
 
     #[test]
@@ -208,15 +271,61 @@ mod tests {
     #[test]
     fn a_kill_says_when_and_where() {
         let (mut detector, at) = (Detector::default(), Instant::now());
-        let mut hear =
-            |r: String| detector.kills(&Report::read(r.as_bytes(), "secret").unwrap(), at);
+        let mut hear = |r: String| {
+            detector.kills(&Report::read(r.as_bytes(), "secret").unwrap(), at, Rules::default())
+        };
         hear(live(0));
-        let kill =
-            Moment { at, game: Game::Cs2, what: What::Kill, place: "Mirage".into(), ask: false };
+        let kill = Moment {
+            at,
+            game: Game::Cs2,
+            what: What::Kill,
+            place: "Mirage".into(),
+            ask: false,
+            around: Around { before: Duration::from_secs(5), after: Duration::from_secs(4) },
+            at_least: 1,
+        };
         assert_eq!(hear(live(1)), std::slice::from_ref(&kill));
         let deathmatch = |kills| live(kills).replace("competitive", "deathmatch");
         hear(deathmatch(1));
         assert_eq!(hear(deathmatch(2)), [Moment { ask: true, ..kill }]);
+    }
+
+    #[test]
+    fn the_rules_decide_which_modes_count() {
+        let heard = |mode: &str, rules: Rules| {
+            let report = |kills| {
+                let text = live(kills).replace("competitive", mode);
+                Report::read(text.as_bytes(), "secret").unwrap()
+            };
+            let (mut detector, at) = (Detector::default(), Instant::now());
+            detector.kills(&report(0), at, rules);
+            detector.kills(&report(1), at, rules).first().map(|kill| kill.ask)
+        };
+        let all = Rules::default();
+        let ranked = Rules { ranked_only: true, ..all };
+        let keep = Rules { deathmatch: Deathmatch::Keep, ..all };
+        let skip = Rules { deathmatch: Deathmatch::Skip, ..all };
+        for rules in [all, ranked, keep, skip] {
+            assert_eq!(heard("competitive", rules), Some(false));
+            assert_eq!(heard("scrimcomp2v2", rules), Some(false));
+        }
+        assert_eq!(heard("casual", all), Some(false));
+        assert_eq!(heard("casual", ranked), None);
+        let deathmatch = [all, keep, skip, ranked].map(|rules| heard("deathmatch", rules));
+        assert_eq!(deathmatch, [Some(true), Some(false), None, None]);
+    }
+
+    #[test]
+    fn kills_carry_the_rules_they_were_made_under() {
+        let read = |kills| Report::read(live(kills).as_bytes(), "secret").unwrap();
+        let (mut detector, at) = (Detector::default(), Instant::now());
+        let rules = Rules { kills: 3, before: 10, after: 7, ..Rules::default() };
+        detector.kills(&read(0), at, rules);
+        let kill = detector.kills(&read(1), at, rules).remove(0);
+        assert_eq!(
+            (kill.at_least, kill.around.before.as_secs(), kill.around.after.as_secs()),
+            (3, 10, 7)
+        );
     }
 
     #[test]

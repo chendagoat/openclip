@@ -1,4 +1,4 @@
-use crate::{games::Game, store, Result};
+use crate::{cs2, games::Game, store, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -43,8 +43,9 @@ pub struct Settings {
     pub session_hotkey: String,
     /// 0 means no limit.
     pub storage_limit_gb: u32,
-    /// What copies for Discord have to fit in: 10, which everyone can send, or 25.
-    pub discord_mb: u32,
+    /// What copies for Discord have to fit in: 20, which everyone can send since August 2026, or 10.
+    /// It was called `discord_mb` while 10 was the default, which would otherwise stay in old files.
+    pub discord_limit_mb: u32,
     pub start_buffer_on_launch: bool,
     /// Ask GitHub now and then whether there is a newer openclip.
     pub check_updates: bool,
@@ -54,6 +55,8 @@ pub struct Settings {
     pub toured: bool,
     /// Save every kill in CS2. `None` until the player or openclip has decided.
     pub cs2_highlights: Option<bool>,
+    /// Which kills in CS2 are kept, and how much around them.
+    pub cs2: cs2::Rules,
     /// The same for Geometry Dash, which stays `None` until the player has answered.
     pub geometry_dash_highlights: Option<bool>,
     /// The player knows that the recorder turns on together with CS2.
@@ -65,6 +68,8 @@ pub struct Settings {
     pub cs2_secret: Option<String>,
     /// For highlights alone; `storage_limit_gb` is for everything else. 0 means no limit.
     pub highlight_limit_gb: u32,
+    /// Show on the screen that a clip was saved, while the window is out of sight.
+    pub saved_popup: bool,
     /// Show on Discord that openclip is on, and for which game.
     pub discord_presence: bool,
     /// Lets Wayland reuse the screen picked last time instead of asking again.
@@ -88,17 +93,19 @@ impl Default for Settings {
             clip_hotkey: "F8".into(),
             session_hotkey: "F9".into(),
             storage_limit_gb: 50,
-            discord_mb: 10,
+            discord_limit_mb: 20,
             start_buffer_on_launch: true,
             check_updates: true,
             started: false,
             toured: false,
             cs2_highlights: None,
+            cs2: cs2::Rules::default(),
             geometry_dash_highlights: None,
             cs2_told: false,
             cs2_shown: false,
             cs2_secret: None,
             highlight_limit_gb: 10,
+            saved_popup: true,
             discord_presence: false,
             wayland_token: None,
         }
@@ -157,7 +164,8 @@ impl Settings {
         self.buffer_seconds = self.buffer_seconds.clamp(5, 600);
         self.fps = self.fps.clamp(15, 240);
         self.bitrate_kbps = self.bitrate_kbps.clamp(1_000, 150_000);
-        self.discord_mb = if self.discord_mb > 10 { 25 } else { 10 };
+        self.discord_limit_mb = if self.discord_limit_mb > 10 { 20 } else { 10 };
+        self.cs2 = self.cs2.sanitized();
         // H.264 needs even dimensions.
         self.output_height = self.output_height.map(|h| h.clamp(360, 4320) & !1);
         self
@@ -183,7 +191,7 @@ impl Settings {
 
     /// A little under what Discord allows, so it fits whichever way the megabytes are counted.
     pub fn discord_bytes(&self) -> u64 {
-        u64::from(self.discord_mb) * 980_000
+        u64::from(self.discord_limit_mb) * 980_000
     }
 
     pub fn storage_limit_bytes(&self) -> Option<u64> {
@@ -233,6 +241,7 @@ mod tests {
         let s = Settings::load(&path).unwrap();
         assert_eq!((s.cs2_highlights, s.cs2_told), (Some(true), true));
         assert_eq!((s.geometry_dash_highlights, s.discord_presence), (None, false));
+        assert!(s.saved_popup);
     }
 
     #[test]
@@ -272,6 +281,27 @@ mod tests {
         .sanitized();
         assert_eq!((s.buffer_seconds, s.fps, s.bitrate_kbps), (5, 240, 1_000));
         assert_eq!(s.output_height, Some(720));
+    }
+
+    #[test]
+    fn copies_for_discord_fit_in_20_mb_unless_someone_chose_10() {
+        let of = |discord_limit_mb| Settings { discord_limit_mb, ..Default::default() }.sanitized();
+        assert_eq!([10, 20, 25].map(|mb| of(mb).discord_limit_mb), [10, 20, 20]);
+        assert!(of(25).discord_bytes() < 20_000_000);
+        // What an older openclip wrote was its default, and not a choice.
+        let old: Settings = serde_json::from_str(r#"{"discord_mb": 10}"#).unwrap();
+        assert_eq!(old.discord_limit_mb, 20);
+    }
+
+    #[test]
+    fn one_rule_for_cs2_can_be_odd_without_losing_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let text = r#"{"cs2": {"kills": 99, "before": 10}, "clip_hotkey": "F6"}"#;
+        std::fs::write(&path, text).unwrap();
+        let s = Settings::load(&path).unwrap();
+        assert_eq!((s.cs2.kills, s.cs2.before, s.cs2.after), (5, 10, 4));
+        assert_eq!((s.cs2.deathmatch, s.clip_hotkey.as_str()), (cs2::Deathmatch::Ask, "F6"));
     }
 
     #[test]

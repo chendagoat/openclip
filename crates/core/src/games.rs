@@ -2,7 +2,6 @@
 
 use crate::{cs2, geometry_dash};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,17 +26,6 @@ impl Game {
         match self {
             Self::Cs2 => !cfg!(target_os = "macos"),
             Self::GeometryDash => true,
-        }
-    }
-
-    /// How much is kept before a moment in it, by a recorder that remembers the last `buffer`.
-    pub fn before(self, buffer: Duration) -> Duration {
-        let shortest = Duration::from_secs(5);
-        match self {
-            Self::Cs2 => shortest,
-            // The way there is what makes the end of a level worth watching. The other half of the
-            // buffer is for saving it in time.
-            Self::GeometryDash => (buffer / 2).clamp(shortest, Duration::from_secs(15)),
         }
     }
 }

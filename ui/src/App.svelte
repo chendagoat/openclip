@@ -8,6 +8,7 @@
   import { discord, spoken, warnings } from "./effects";
   import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
+  import CloudPage from "./CloudPage.svelte";
   import Confirm from "./Confirm.svelte";
   import GameNotice from "./GameNotice.svelte";
   import GameOffer from "./GameOffer.svelte";
@@ -16,7 +17,9 @@
   import Menu, { type Item } from "./Menu.svelte";
   import Player from "./Player.svelte";
   import Recorder from "./Recorder.svelte";
+  import Search from "./Search.svelte";
   import SettingsPage from "./SettingsPage.svelte";
+  import UpdateButton from "./UpdateButton.svelte";
   import Tour from "./Tour.svelte";
 
   type Shelf = "all" | "clip" | "session" | "favorite";
@@ -31,8 +34,9 @@
     },
   ];
 
-  let snap = $state<Snapshot>();
-  let view = $state<Shelf | "games" | "settings">("all");
+  // Raw, so it is only ever replaced: following every field of thousands of recordings takes long.
+  let snap = $state.raw<Snapshot>();
+  let view = $state<Shelf | "games" | "cloud" | "settings">("all");
   let openId = $state<number>();
   let cuts = $state(0);
   let touring = $state(false);
@@ -53,6 +57,7 @@
   let sought = $state("");
   let only = $state<string>();
   let searchField = $state<HTMLInputElement>();
+  let settingsField = $state<HTMLInputElement>();
   /** How many recordings are laid out. More follow as they come into reach. */
   const PAGE = 60;
   let room = $state(PAGE);
@@ -126,7 +131,9 @@
   async function onkeydown(e: KeyboardEvent) {
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f") return;
     e.preventDefault(); // the browser's own search knows nothing of what isn't laid out
-    if (document.querySelector("dialog[open]") || !recordings.length) return;
+    if (document.querySelector("dialog[open]")) return;
+    if (view === "settings") return settingsField?.select();
+    if (!recordings.length) return;
     if (!shelf) show("all");
     await tick();
     searchField?.select();
@@ -200,11 +207,11 @@
       },
       { name: "Rename", run: () => (renamingId = r.id) },
       {
-        name: "Compress for Discord",
+        name: "Copy for Discord",
         disabled:
           !snap?.has_ffmpeg ||
           !!copy ||
-          !discord(r.duration_ms, r.size_bytes, false, snap.settings.discord_mb).fits,
+          !discord(r.duration_ms, r.size_bytes, false, snap.settings.discord_limit_mb).fits,
         run: () => copyForDiscord(r.id, whole(r)),
       },
       { name: "Copy file", run: () => copyFile(r.id, whole(r)) },
@@ -252,7 +259,10 @@
         if (copy) copy.done = done;
       }),
       listen<number>("moving", ({ payload: done }) => {
-        if (snap?.moving != null) snap.moving = done;
+        if (snap?.moving != null) snap = { ...snap, moving: done };
+      }),
+      listen<number>("updating", ({ payload: done }) => {
+        if (snap?.updating != null) snap = { ...snap, updating: done };
       }),
       listen<boolean>("restarted", ({ payload: kept }) =>
         say({
@@ -292,21 +302,34 @@
         <span class="apart"></span>
         {#if snap.games.length}
           <button aria-current={view === "games" ? "page" : undefined} onclick={() => show("games")}>
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path
+                d="M6.5 6h7a4 4 0 0 1 3.9 3.2l.7 3.6a2 2 0 0 1-3.5 1.7L13 12.5H7l-1.6 2a2 2 0 0 1-3.5-1.7l.7-3.6A4 4 0 0 1 6.5 6zM6 9.3h2.4M7.2 8.1v2.4M13 9.3h.01"
+              />
+            </svg>
             Games
           </button>
         {/if}
+        <button aria-current={view === "cloud" ? "page" : undefined} onclick={() => show("cloud")}>
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M6 15.5a3.5 3.5 0 0 1-.5-7 4.8 4.8 0 0 1 9.2-.6 3.8 3.8 0 0 1-.5 7.6z" />
+          </svg>
+          Cloud
+        </button>
         <button
           data-tour="settings"
           aria-current={view === "settings" ? "page" : undefined}
-          onclick={() => show("settings")}>Settings</button
+          onclick={() => show("settings")}
         >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3 6h7M14.5 6H17M3 14h2.5M10 14h7" />
+            <circle cx="12.2" cy="6" r="2.2" /><circle cx="7.8" cy="14" r="2.2" />
+          </svg>
+          Settings
+        </button>
       </nav>
       <div class="space">
-        {#if snap.update}
-          <button class="button update settle" onclick={() => attempt(api.openUpdate)}>
-            Get openclip {snap.update.version}
-          </button>
-        {/if}
+        <UpdateButton {snap} {attempt} wide />
         {#if snap.settings.storage_limit_gb}
           <div class="meter" aria-hidden="true"><i style:transform={`scaleX(${full})`}></i></div>
         {/if}
@@ -368,11 +391,14 @@
       {#key view}
         {#if view === "games"}
           <GamesPage {snap} {attempt} />
+        {:else if view === "cloud"}
+          <CloudPage />
         {:else if !shelf}
           <SettingsPage
             {snap}
             {attempt}
             {say}
+            bind:field={settingsField}
             onreplay={() => {
               show("all");
               touring = true;
@@ -387,19 +413,7 @@
               </p>
             {/if}
             {#if shelved.length}
-              <input
-                bind:this={searchField}
-                class="search"
-                type="text"
-                aria-label="Search recordings"
-                placeholder="Search"
-                spellcheck="false"
-                bind:value={sought}
-                oninput={toTop}
-                onkeydown={(e) => {
-                  if (e.key === "Escape") sought = "";
-                }}
-              />
+              <Search label="Search recordings" bind:value={sought} bind:field={searchField} oninput={toTop} />
             {/if}
           </header>
           {#if played.length > 1}
@@ -481,8 +495,8 @@
         recording={open}
         {mediaUrl}
         canTrim={snap.has_ffmpeg}
-        limit={snap.settings.discord_mb}
-        onlimit={(discord_mb) => attempt(() => api.changeSettings({ discord_mb }))}
+        limit={snap.settings.discord_limit_mb}
+        onlimit={(discord_limit_mb) => attempt(() => api.changeSettings({ discord_limit_mb }))}
         compressing={copy?.id === open.id ? copy.done : undefined}
         busy={!!copy && copy.id !== open.id}
         oncompress={(cut) => copyForDiscord(open.id, cut)}
@@ -591,8 +605,8 @@
   aside {
     display: flex;
     flex-direction: column;
-    gap: 24px;
-    padding: 24px 0 24px 24px;
+    gap: 20px;
+    padding: 20px 0 20px 24px;
     overflow-y: auto;
   }
   .name {
@@ -607,8 +621,8 @@
   nav button {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 7px 12px;
+    gap: 10px;
+    padding: 5px 12px;
     background: transparent;
     border: 0;
     border-radius: 8px;
@@ -622,6 +636,19 @@
       transform 200ms var(--settle),
       outline-color 250ms var(--settle),
       outline-offset 250ms var(--settle);
+  }
+  nav .mono {
+    margin-left: auto;
+  }
+  nav svg {
+    flex: none;
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   nav button:focus-visible {
     outline-offset: -2px;
@@ -638,18 +665,11 @@
     color: var(--amber);
   }
   .apart {
-    margin-top: 14px;
+    margin-top: 8px;
   }
   .space {
     margin-top: auto;
     padding: 0 12px;
-  }
-  .update {
-    width: calc(100% + 24px);
-    margin: 0 -12px 20px;
-    background: var(--amber-tint);
-    border-color: var(--hairline-warm);
-    color: var(--amber);
   }
   .meter {
     height: 4px;
@@ -678,26 +698,6 @@
     align-items: baseline;
     gap: 16px;
     margin-bottom: 32px;
-  }
-  .search {
-    align-self: center;
-    width: 200px;
-    min-width: 96px;
-    height: 36px;
-    margin-left: auto;
-    padding: 0 12px;
-    background: var(--pressed);
-    border: 1px solid var(--hairline);
-    border-radius: 8px;
-    user-select: text;
-  }
-  .search::placeholder {
-    color: var(--muted);
-  }
-  .search:focus {
-    border-color: var(--hairline-warm);
-    box-shadow: 0 0 0 4px rgba(229, 169, 60, 0.07);
-    outline-color: transparent;
   }
   .games {
     display: flex;
@@ -823,6 +823,12 @@
     color: var(--amber);
   }
 
+  @media (max-height: 760px) {
+    aside {
+      gap: 14px;
+      padding-block: 14px;
+    }
+  }
   @media (max-width: 960px) {
     .app {
       grid-template-columns: 256px minmax(0, 1fr);

@@ -1,8 +1,15 @@
-This update is for **Windows, Mac and Linux**. On Mac and Linux it's the first one since 0.1.0, so the editor, the search and everything else from 0.2.0 is new there too.
+This update is for **Windows, Mac and Linux**.
 
 - **Lighter on slower PCs.** **Record lighter** in Settings asks far less of your PC. If yours can't keep up, openclip says so and offers it right there. Without a graphics card that can record, it starts that way by itself.
-- **Counter-Strike 2 highlights on Linux.** openclip notices when you play, and saves every kill by itself, as on Windows. CS2 doesn't run on a Mac.
 - **Geometry Dash highlights, on all three.** openclip asks once if you want them, and then keeps the levels you complete and your new bests from 50%. It needs [Geode](https://geode-sdk.org), the game's mod loader.
+- **Updates itself.** From this version on, one button downloads the next one, installs it and opens openclip again. This one still has to be installed by hand.
+- **More choices for Counter-Strike 2.** Under **Games**, keep every kill or only two, three, four or five or more in a row, choose how much you see before and after, count only ranked modes, and keep or skip Deathmatch.
+- **See that your clip was saved.** When you press the hotkey in a game, a small note shows in the corner for three seconds. It makes no sound, clicks go through it, and on Windows it isn't in your clips. Turn it off in Settings if you like. A game in exclusive fullscreen may cover it. On Mac and Linux it's a notification from your desktop.
+- **The earlier editor is back,** with the details beside the video and times you can type. What the newer one added is still there: single frames, the game and your microphone apart, and copying the file.
+- **A Cloud tab,** for extensions that may come later. It can't do anything yet, and your recordings stay on your computer.
+- **Search in Settings.** Type what you're looking for, such as “fps” or “microphone”.
+- **Copies for Discord are 20 MB now,** which everyone can send. Pick 10 MB from the menu beside it if you want them smaller.
+- **Quicker with a big library.** Searching no longer hangs while you type, and after you reinstall openclip, it opens before it has looked through all your videos.
 - **Fixed:** after you turned the recorder off in one game, it stayed off in the next one too. And openclip finds a game that you moved to another Steam library.
 
 **Good to know:** for Geometry Dash, openclip adds a small mod of its own, which only tells openclip on your computer what you completed. It goes when you turn it off under **Games**. Nobody has played Geometry Dash with openclip yet, nor CS2 on Linux, nor anything on a Mac, so please [tell us how it went](https://github.com/chendagoat/openclip/issues).

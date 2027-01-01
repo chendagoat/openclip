@@ -4,14 +4,14 @@
 
 use crate::{
     games::Game,
-    highlights::{Moment, What},
+    highlights::{Around, Moment, What, AFTER},
     steam::{self, Install},
 };
 use serde::Deserialize;
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// The number that Steam knows the game by.
@@ -63,7 +63,16 @@ impl Report {
             _ => return None,
         };
         let place = self.level.trim().chars().filter(|c| !c.is_control()).take(LONGEST_NAME);
-        Some(Moment { at, game: Game::GeometryDash, what, place: place.collect(), ask: false })
+        Some(Moment {
+            at,
+            game: Game::GeometryDash,
+            what,
+            place: place.collect(),
+            ask: false,
+            // The way there is what makes the end of a level worth watching.
+            around: Around { before: Duration::from_secs(15), after: AFTER },
+            at_least: 1,
+        })
     }
 }
 

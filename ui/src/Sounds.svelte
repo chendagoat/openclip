@@ -40,6 +40,7 @@
       follow(0);
       video.muted = true; // until now it was heard as it was recorded
     }
+    const sounds = both();
     const stop = new AbortController();
     const on = (target: HTMLMediaElement, names: string[], run: () => void) =>
       names.forEach((name) => target.addEventListener(name, run, { signal: stop.signal }));
@@ -52,6 +53,10 @@
     return () => {
       stop.abort();
       video.muted = false;
+      for (const sound of sounds) {
+        sound.removeAttribute("src");
+        sound.load();
+      }
     };
   });
 </script>

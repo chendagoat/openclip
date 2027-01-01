@@ -24,6 +24,18 @@ export interface Microphone {
   name: string;
 }
 
+/** Which kills in CS2 become highlights, and how much around them. */
+export interface Cs2Rules {
+  /** How many have to follow each other closely. */
+  kills: number;
+  /** In seconds. Less if the clip length has no room for it. */
+  before: number;
+  after: number;
+  /** Only Competitive, Premier and Wingman. */
+  ranked_only: boolean;
+  deathmatch: "ask" | "keep" | "skip";
+}
+
 export interface Settings {
   recordings_dir: string | null;
   buffer_seconds: number;
@@ -41,7 +53,7 @@ export interface Settings {
   session_hotkey: string;
   storage_limit_gb: number;
   /** What copies for Discord have to fit in. */
-  discord_mb: number;
+  discord_limit_mb: number;
   start_buffer_on_launch: boolean;
   check_updates: boolean;
   started: boolean;
@@ -49,6 +61,7 @@ export interface Settings {
   wayland_token: string | null;
   /** Changed with `switchHighlights`. Null if the player never decided and doesn't seem to play it. */
   readonly cs2_highlights: boolean | null;
+  cs2: Cs2Rules;
   /** The same for Geometry Dash, which openclip only asks about. */
   readonly geometry_dash_highlights: boolean | null;
   /** The player has read the notice, or used the switch. */
@@ -56,6 +69,8 @@ export interface Settings {
   /** The player has been shown their first highlights. */
   readonly cs2_shown: boolean;
   highlight_limit_gb: number;
+  /** Show on the screen that a clip was saved, while the window is out of sight. */
+  saved_popup: boolean;
   /** Show on Discord that openclip is on, and for which game. */
   discord_presence: boolean;
 }
@@ -116,7 +131,10 @@ export interface Snapshot {
   wayland: boolean;
   windows: boolean;
   version: string;
-  update: { version: string } | null;
+  /** `installs` if openclip can put it in place by itself. */
+  update: { version: string; installs: boolean } | null;
+  /** How much of it has arrived, from 0 to 1, while it is being installed. */
+  updating: number | null;
   /** How many recordings are in another folder than the chosen one. */
   elsewhere: number;
   /** How far along moving recordings is, from 0 to 1. */
@@ -179,6 +197,8 @@ export const api = {
   cancelMove: () => invoke("cancel_move"),
   checkForUpdate: () => invoke<boolean>("check_for_update"),
   openUpdate: () => invoke("open_update"),
+  /** Closes openclip if it works, and opens it as the new one. */
+  installUpdate: () => invoke("install_update"),
   pauseHotkeys: () => invoke("pause_hotkeys"),
   resumeHotkeys: () => invoke("resume_hotkeys"),
 };

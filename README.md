@@ -31,11 +31,12 @@ you never left the game.
 
 - **Clips** are as long as you like, from 15 seconds to 5 minutes.
 - **Whole matches** work too. <kbd>F9</kbd> records until you press it again, and <kbd>F8</kbd> still saves clips along the way.
-- **Counter-Strike 2 saves itself.** openclip notices when you play it, and keeps every kill as a highlight. Turn that off under **Games** if it isn't for you.
+- **Counter-Strike 2 saves itself.** openclip notices when you play it, and keeps every kill as a highlight. Under **Games** you choose how many kills in a row it takes, how much you see around them and which modes count, or turn it off.
 - **Geometry Dash too, if you like.** Say yes once, and openclip keeps the levels you complete and your new bests from 50%. It needs [Geode](https://geode-sdk.org), the game's mod loader.
 - **Gentle on slower PCs.** **Record lighter** in Settings takes far less of your PC, and openclip offers it if yours can't keep up.
 - **Trim** off the running around. Drag the two handles, mute your microphone if you need to, and save just the good part. The picture stays just as sharp.
-- **Show your friends.** One button makes a version that fits Discord's 10 MB, or 25 MB, and you paste it straight into the chat. Another copies the file as it is.
+- **Show your friends.** One button makes a version that fits Discord's 20 MB, or 10 MB if you like, and you paste it straight into the chat. Another copies the file as it is.
+- **Updates itself.** When there's a new version, one button downloads it, installs it and opens openclip again. Nothing is installed until you press it.
 - **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones. Highlights have a limit of their own, so they never push out your clips. What you star stays.
 
 | Keep just the good part | See what a setting does before you need it |
@@ -115,7 +116,8 @@ Programs can't listen for keys there, so your desktop has to do it. In its keybo
 
 <br>
 
-To update, install the newer version over the old one. Your clips and settings stay as they are. Clips go in an
+To update, press **Update to** in openclip when it shows up, or install the newer version over the old one, which 0.2.0 and
+earlier need. Your clips and settings stay as they are. Clips go in an
 `openclip` folder inside your videos folder, unless you choose another. The [install guide](docs/install.md) has the
 rest, including everything the installer adds.
 

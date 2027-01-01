@@ -185,6 +185,14 @@ jobs:
         env:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
+      - name: Replace an app the way an update does
+        if: github.event_name == 'pull_request'
+        run: |
+          export OPENCLIP_DMG=$(echo "$PWD"/target/release/bundle/dmg/*.dmg)
+          cargo test -p openclip --release --locked -- --ignored replaces_a_real_mac_app
+        env:
+          DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
 
   # When main gets a version in Cargo.toml that isn't out yet, this prepares its release with every
   # installer. It stays a draft until someone publishes it on GitHub, and only then does openclip

@@ -1,6 +1,14 @@
 import type { Recording } from "./api";
 import { displayTitle } from "./format";
 
+// Making one takes long, and every letter typed looks through all recordings.
+const day = new Intl.DateTimeFormat([], {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
 /** Everything that someone may remember about a recording. */
 function about(r: Recording): string[] {
   const made = new Date(r.created_at);
@@ -10,7 +18,7 @@ function about(r: Recording): string[] {
     r.kind,
     r.highlight && "highlight",
     r.favorite && "favorite",
-    made.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+    day.format(made),
   ];
   return words(all.filter(Boolean).join(" "));
 }
@@ -26,6 +34,12 @@ export function find(recordings: Recording[], text: string): Recording[] {
     const all = about(r);
     return asked.every((w) => all.some((a) => (/^\d+$/.test(w) ? a === w : a.startsWith(w))));
   });
+}
+
+/** Whether a text has every word of `sought` in it. The start of a word is enough. */
+export function fits(text: string, sought: string): boolean {
+  const all = words(text);
+  return words(sought).every((w) => all.some((a) => a.startsWith(w)));
 }
 
 /** The games in these recordings, the ones with the most first. */

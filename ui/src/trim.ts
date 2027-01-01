@@ -13,6 +13,20 @@ export const clampStart = (at: number, end: number) => Math.max(0, Math.min(at, 
 export const clampEnd = (at: number, start: number, total: number) =>
   Math.min(total, Math.max(at, start + SHORTEST));
 
+/** The cut after typing where it starts or ends. Past the other end it keeps its length, so that a
+ * later part can be typed from either side. */
+export function typed(which: "start" | "end", at: number, start: number, end: number, total: number): [number, number] {
+  const length = end - start;
+  if (which === "start") {
+    if (at <= end - SHORTEST) return [Math.max(0, at), end];
+    const from = Math.max(0, Math.min(at, total - SHORTEST));
+    return [from, Math.min(total, from + length)];
+  }
+  if (at >= start + SHORTEST) return [start, Math.min(total, at)];
+  const to = Math.min(total, Math.max(at, SHORTEST));
+  return [Math.max(0, to - length), to];
+}
+
 /** Whole milliseconds inside the cut, so rounding can't let in a picture from beside it. */
 export function inside(start: number, end: number): [number, number] {
   const fine = 0.01; // positions that were added up are a hair off

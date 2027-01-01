@@ -2,6 +2,7 @@
   import { api, type Snapshot } from "./api";
   import { highlightLimit } from "./effects";
   import { games, type Game } from "./games";
+  import Cs2Options from "./Cs2Options.svelte";
   import GameTile from "./GameTile.svelte";
   import Limit from "./Limit.svelte";
   import Row from "./Row.svelte";
@@ -58,6 +59,7 @@
           <Row name="Connection" effect={chosen.next}>
             <p class="fact" role="status">{chosen.connection}</p>
           </Row>
+          {#if chosen.id === "cs2"}<Cs2Options {snap} {attempt} />{/if}
         {/if}
       </div>
     </section>

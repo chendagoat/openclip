@@ -49,8 +49,11 @@
 
   function onkeydown(e: KeyboardEvent) {
     e.stopPropagation();
-    if (e.key === "Escape") onclose();
-    if (question || e.key === "Escape") return;
+    if (e.key === "Escape") {
+      e.preventDefault(); // or it would also close the player that it's in
+      return onclose();
+    }
+    if (question) return;
     const all = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
     const at = all.indexOf(document.activeElement as HTMLButtonElement);
     const next = {

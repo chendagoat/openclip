@@ -1,9 +1,9 @@
 use crate::{
     alert, commands,
     game_reports::{self, Event, GameReports},
-    hotkeys,
+    hotkeys, install,
     media_server::MediaServer,
-    presence, tray, update,
+    presence, saved, tray, update,
 };
 use openclip_core::{controller::Controller, library::Recording, shrink::Cancel};
 use openclip_engine::{ObsRecorder, RecorderConfig};
@@ -32,6 +32,10 @@ pub struct AppState {
     /// The file that was last put on the clipboard.
     pub copied: Mutex<Option<PathBuf>>,
     pub update: Mutex<Option<update::Update>>,
+    /// How much of the update has arrived, from 0 to 1, while it is being installed.
+    pub updating: Mutex<Option<f64>>,
+    /// An update to put in place as openclip closes.
+    pub ready: Mutex<Option<install::Ready>>,
     pub moving: Mutex<Option<Moving>>,
     /// The window was closed during a copy for Discord, so it goes once that is done.
     pub close_later: AtomicBool,
@@ -54,7 +58,7 @@ impl AppState {
         }
     }
 
-    fn has_jobs(&self) -> bool {
+    pub fn has_jobs(&self) -> bool {
         self.shrinking.lock().unwrap().is_some()
             || self.moving.lock().unwrap().is_some()
             || self.controller.is_exporting()
@@ -114,6 +118,7 @@ pub fn run() {
             commands::cancel_move,
             commands::check_for_update,
             commands::open_update,
+            commands::install_update,
             commands::pause_hotkeys,
             commands::resume_hotkeys,
         ])
@@ -136,6 +141,8 @@ pub fn run() {
                 shrinking: Mutex::default(),
                 copied: Mutex::default(),
                 update: Mutex::default(),
+                updating: Mutex::default(),
+                ready: Mutex::default(),
                 moving: Mutex::default(),
                 close_later: AtomicBool::default(),
             });
@@ -148,6 +155,15 @@ pub fn run() {
             }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
+                // Before anything records, so that no unfinished file is among them.
+                let unlisted = handle.state::<AppState>().controller.unlisted();
+                if !unlisted.is_empty() {
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        handle.state::<AppState>().controller.adopt(unlisted);
+                        changed(&handle);
+                    });
+                }
                 load_engine(&handle);
                 watch_recorder(&handle);
             });
@@ -199,9 +215,14 @@ pub fn run() {
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
+                let recording = state.controller.is_on_by_hand();
                 state.games.close();
                 if let Err(e) = state.controller.stop() {
                     log::warn!("while closing: {e}");
+                }
+                let ready = state.ready.lock().unwrap().take();
+                if let Some(ready) = ready {
+                    update::finish(ready, recording);
                 }
             }
             _ => {}
@@ -219,7 +240,8 @@ fn load_engine(app: &AppHandle) {
             plugin_config_dir: app.path().app_data_dir()?.join("obs"),
         })?;
         controller.set_recorder(Box::new(recorder));
-        if controller.settings().starts_by_itself() {
+        let was_on = std::env::args().any(|arg| arg == install::RECORDING);
+        if was_on || controller.settings().starts_by_itself() {
             controller.start()?;
         }
         Ok(())
@@ -292,6 +314,12 @@ pub fn perform_now(app: &AppHandle, action: Action) -> openclip_core::Result<Opt
     }
     if let Ok(Some(recording)) = &result {
         let _ = app.emit("saved", recording);
+        // The window says so itself, if the player is looking at it.
+        let main = app.get_webview_window("main");
+        let seen = main.is_some_and(|window| saved::is_in_front(&window));
+        if controller.settings().saved_popup && !seen {
+            saved::show(recording, controller.status().condition.blind);
+        }
     }
     changed(app);
     result

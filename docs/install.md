@@ -11,7 +11,9 @@ Run `openclip-windows-x64-setup.exe`, which is for 64-bit (x64) Windows 10 and 1
 alone, so Windows doesn't ask for an administrator. The installer isn't signed yet, so Windows may say it doesn't
 recognize it. Choose **More info**, then **Run anyway**.
 
-To update, run the newer installer. It replaces the app and nothing else, because your things live elsewhere:
+To update, press **Update to** in openclip. It downloads the new installer from this project's releases, checks that it's
+the file that was released, closes, installs it, and opens again. Up to 0.2.0, run the newer installer yourself. Either
+way only the app is replaced, because your things live elsewhere:
 
 | | Where | Update | Uninstall |
 |---|---|---|---|
@@ -41,7 +43,8 @@ openclip first, and your clips stay where they are.
 - **Other distributions:** make `openclip-linux.AppImage` executable and run it. Everything is
   inside. It needs glibc 2.39 or later, which means a distribution from 2024 or later.
 
-To update, install the newer package or replace the AppImage. Clips are in `openclip` in your videos folder,
+To update, press **Update to** in openclip. The package needs your password for that, and the AppImage has to be in a folder
+that you can write to. Up to 0.2.0, install the newer package or replace the AppImage yourself. Clips are in `openclip` in your videos folder,
 settings in `~/.local/share/io.github.chendagoat.openclip`, and neither is touched.
 
 Before you remove openclip, run `openclip --forget-games`. That takes its file,
@@ -57,7 +60,9 @@ Security**, and choose **Open Anyway**. macOS then asks whether openclip may rec
 
 Before you remove openclip, turn off Geometry Dash under **Games** if you had it on, so its mod goes too.
 
-To update, replace the app. Clips are in `Movies/openclip`, settings in
+To update, press **Update to** in openclip, which has to be in Applications or another folder that you can write to. Up to
+0.2.0, replace the app yourself. Because the app isn't signed with a developer account, macOS may ask again whether the new
+one may record the screen. Clips are in `Movies/openclip`, settings in
 `~/Library/Application Support/io.github.chendagoat.openclip`, and neither is touched.
 
 ## Geometry Dash

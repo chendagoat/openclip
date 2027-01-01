@@ -18,7 +18,7 @@ export const bytesFor = (seconds: number, s: Pick<Settings, "bitrate_kbps">) =>
   seconds * s.bitrate_kbps * 125;
 
 /** What each setting does in practice, as it is set now. */
-export function effects(s: Settings, used: number, highlighted = "") {
+export function effects(s: Settings, used: number, highlighted = "", windows = true) {
   const hour = size(bytesFor(3600, s));
   const clip = size(bytesFor(s.buffer_seconds, s));
   return {
@@ -28,6 +28,11 @@ export function effects(s: Settings, used: number, highlighted = "") {
       : highlighted
         ? `Nothing is held, and no clip can be saved, until you turn the recorder on or open ${highlighted}.`
         : "Nothing is held, and no clip can be saved, until you turn the recorder on.",
+    popup: !s.saved_popup
+      ? "Only openclip's own window says so."
+      : windows
+        ? "A small note in the corner of the screen for three seconds. It makes no sound, clicks go through it, and it isn't in your clips."
+        : "Your desktop shows a silent notification.",
     clipKey: s.clip_hotkey
       ? `Press it in game to keep the last ${spoken(s.buffer_seconds)}.`
       : "Without a key, only the Save clip button works.",
@@ -66,7 +71,7 @@ export function effects(s: Settings, used: number, highlighted = "") {
         : "Your voice is in every clip."
       : "Your voice isn't recorded.",
     updates: s.check_updates
-      ? "Asks GitHub twice a day if there's a newer openclip, and says nothing about you or your clips. You choose when to install it."
+      ? "Asks GitHub twice a day if there's a newer openclip, and says nothing about you or your clips. It installs nothing until you say so."
       : "You'd only hear about a new version by looking for it yourself.",
     discord: s.discord_presence
       ? "While the recorder is on, your Discord profile says you're using openclip and for which game. It shows none of your clips, and Discord has to be open on this computer."
@@ -77,9 +82,19 @@ export function effects(s: Settings, used: number, highlighted = "") {
   };
 }
 
+/** How much is kept before and after a moment, in seconds, with a clip length of `buffer`. The same
+ * as `Around::fit` in `highlights.rs`. */
+export function around(buffer: number, before: number, after: number) {
+  const room = Math.max(0, buffer - margin(buffer));
+  const kept = Math.max(4, Math.min(after, room - 5));
+  return { before: Math.max(5, Math.min(before, room - kept)), after: kept };
+}
+
+const margin = (buffer: number) => 3 + Math.min(2, buffer / 60);
+
 /** How long after a moment its highlight is saved, in seconds. Same rule as `highlights.rs`. */
-export const highlightDelay = (buffer: number, before: number) =>
-  Math.max(4, buffer - before - Math.min(5, 3 + buffer / 60));
+export const highlightDelay = (buffer: number, before: number, after = 4) =>
+  Math.max(after, buffer - before - margin(buffer));
 
 /** What the highlights' own storage limit does. */
 export const highlightLimit = (limitGb: number, used: number) =>
@@ -171,7 +186,7 @@ export function discord(ms: number, bytes: number, changed: boolean, limitMb: nu
   // Past this nothing watchable fits. The same as in `shrink::plan`: 95% of it, at 296 kbps.
   const longest = (limit * 8 * 0.95) / 296;
   if (ms > longest)
-    return { fits: false, effect: `Too long for that. Cut it to ${Math.floor(longest / 60_000)} minutes.` };
+    return { fits: false, effect: `Cut it to ${Math.floor(longest / 60_000)} minutes.` };
   const kbps = (limit * 8) / ms;
   if (kbps >= 3_500) return { fits: true, effect: "It stays sharp." };
   if (kbps >= 1_200) return { fits: true, effect: "A little softer." };

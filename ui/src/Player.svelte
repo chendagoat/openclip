@@ -7,12 +7,15 @@
   import { onMount, untrack, type Snippet } from "svelte";
   import { api, type Cut, type Recording } from "./api";
   import Confirm from "./Confirm.svelte";
+  import Discord from "./Discord.svelte";
   import { discord } from "./effects";
   import { clock, displayTitle, size, timecode } from "./format";
+  import Keys from "./Keys.svelte";
   import Sounds from "./Sounds.svelte";
   import Star from "./Star.svelte";
+  import TimeField from "./TimeField.svelte";
   import Tool from "./Tool.svelte";
-  import { clampEnd, clampStart, inside, snap, soundNote } from "./trim";
+  import { clampEnd, clampStart, inside, snap, soundNote, typed } from "./trim";
   import Volume from "./Volume.svelte";
 
   interface Props {
@@ -54,10 +57,10 @@
   }: Props = $props();
 
   let dialog: HTMLDialogElement;
-  let stage: HTMLElement;
+  let sheet: HTMLElement;
   let track: HTMLElement;
   let video = $state<HTMLVideoElement>()!;
-  let playButton: HTMLElement;
+  let playButton: HTMLButtonElement;
   let gameVolume = $state<Volume>();
   let microphoneVolume = $state<Volume>();
   const created = $derived(new Date(recording.created_at));
@@ -68,7 +71,8 @@
   let end = $state(untrack(() => total));
   let now = $state(0);
   let playing = $state(false);
-  let working = $state(false);
+  /** The file that is being written. */
+  let working = $state<"clip" | "copy">();
   let confirming = $state(false);
   let closing = $state(false);
   let unplayable = $state(false);
@@ -86,10 +90,13 @@
   /** When the picture on screen begins, and how long one lasts, in milliseconds. */
   let picture: number | undefined;
   let frame = 1000 / 60;
+  /** The browser tells when each picture is drawn. */
+  let pictures = false;
   /** Where to go once the video has arrived at the last place. */
   let next: number | undefined;
   let jumping = false;
-  /** Whether the controls show. They fade while nobody does anything. */
+  let full = $state(false);
+  /** Whether the controls show. With the screen filled they fade while nobody does anything. */
   let awake = $state(true);
   let onControls = false;
   let sleep: ReturnType<typeof setTimeout>;
@@ -98,7 +105,6 @@
   const sound = $derived(canTrim ? soundNote(levels, split) : ""); // else only how loud it plays here
   const changed = $derived(trimmed || !!sound);
   const cutBytes = $derived((recording.size_bytes * (end - start)) / total);
-  const plan = $derived(discord(end - start, recording.size_bytes, changed, limit));
   const second = $derived(
     [1, 5, 10, 30, 60, 300, 600, 1800].find((s) => total / 1000 / s <= 40) ?? 3600,
   );
@@ -113,11 +119,16 @@
     dialog.showModal();
     watchPictures();
     // So Space plays, rather than typing in the title.
-    playButton.querySelector("button")!.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+    playButton.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
     dialog.querySelector(".name")!.scrollLeft = 0; // opening it had put the cursor at the end
-    wake();
     if (canTrim) api.isSplit(recording.id).then((found) => (split = found), () => {});
-    return () => clearTimeout(sleep);
+    const player = video;
+    return () => {
+      clearTimeout(sleep);
+      // Otherwise it may keep its pictures in memory long after the player was closed.
+      player.removeAttribute("src");
+      player.load();
+    };
   });
 
   $effect(() => {
@@ -130,11 +141,10 @@
     if (!awake && !jumping) now = place();
     awake = true;
     clearTimeout(sleep);
-    sleep = setTimeout(rest, after);
+    if (full) sleep = setTimeout(rest, after);
   }
   function rest() {
-    const typing = document.activeElement?.matches(".name");
-    if (onControls || held || confirming || typing || unplayable) wake();
+    if (onControls || held || unplayable) wake();
     else awake = false;
   }
   function moved(e: PointerEvent) {
@@ -143,12 +153,12 @@
   }
 
   $effect(() => {
-    if (!playing) return;
-    // Reading the position every frame keeps the playhead gliding instead of hopping.
+    // The end of the cut must not be missed, so this looks more often than the browser tells.
+    if (!playing || (pictures && !trimmed)) return;
     let frame = requestAnimationFrame(function follow() {
       if (!jumping) {
         const at = place();
-        if (awake) now = at; // nobody sees it otherwise
+        if (awake && !pictures) now = at; // nobody sees it otherwise
         if (trimmed && at >= end) {
           video.pause();
           seek(start);
@@ -162,6 +172,7 @@
   /** Learns from the video as it plays where its pictures begin and how long they last. */
   function watchPictures() {
     if (!("requestVideoFrameCallback" in video)) return;
+    pictures = true;
     const gaps: number[] = [];
     video.requestVideoFrameCallback(function shown(_, { mediaTime }) {
       const at = mediaTime * 1000;
@@ -170,6 +181,8 @@
         frame = [...gaps].sort((a, b) => a - b)[gaps.length >> 1];
       }
       picture = at;
+      // Once for each picture, and not for each time the screen is drawn.
+      if (playing && awake && !jumping) now = Math.min(total, at);
       video.requestVideoFrameCallback(shown);
     });
   }
@@ -222,6 +235,10 @@
   function move(which: "start" | "end", to: number) {
     if (which === "start") start = clampStart(to, end);
     else end = clampEnd(to, start, total);
+    seek(which === "start" ? start + 1 : end - 1);
+  }
+  function type(which: "start" | "end", to: number) {
+    [start, end] = typed(which, to, start, end, total);
     seek(which === "start" ? start + 1 : end - 1);
   }
   function drag(which: "start" | "end", input: HTMLInputElement) {
@@ -286,8 +303,9 @@
   }
 
   function fill() {
+    if (confirming) return;
     attempt(() =>
-      document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen(),
+      document.fullscreenElement ? document.exitFullscreen() : sheet.requestFullscreen(),
     );
   }
   function close() {
@@ -295,25 +313,27 @@
     closing = true;
     setTimeout(() => dialog?.close(), 160);
   }
-  function ask() {
+  async function ask() {
     video.pause();
+    if (full) await document.exitFullscreen().catch(() => {}); // the question is beside the video
     confirming = true;
   }
 
   function compress() {
-    if (compressing !== undefined) api.cancelDiscordCopy();
-    else if (plan.fits && !busy) oncompress(cut());
+    if (compressing !== undefined) {
+      if (!full) api.cancelDiscordCopy(); // there is no button for it then
+    } else if (discord(end - start, recording.size_bytes, changed, limit).fits && !busy) oncompress(cut());
   }
   /** One at a time, because each of them writes a file. */
-  async function write(job: () => Promise<unknown>) {
+  async function write(what: "clip" | "copy", job: () => Promise<unknown>) {
     if (working) return;
-    working = true;
+    working = what;
     await job();
-    working = false;
+    working = undefined;
   }
-  const copy = () => write(() => oncopy(cut()));
+  const copy = () => write("copy", () => oncopy(cut()));
   const saveClip = () =>
-    write(async () => {
+    write("clip", async () => {
       if (!changed) return;
       const from = recording.id;
       await attempt(async () => {
@@ -344,6 +364,13 @@
 
 <!-- Not on the dialog: a button that goes away takes the focus out of it. -->
 <svelte:window {onkeydown} onpointerup={letGo} onpointercancel={letGo} />
+<svelte:document
+  onfullscreenchange={() => {
+    full = !!document.fullscreenElement;
+    onControls = false;
+    wake();
+  }}
+/>
 
 {#snippet handle(which: "start" | "end", at: number)}
   <input
@@ -360,7 +387,7 @@
     value={at}
     oninput={(e) => drag(which, e.currentTarget)}
   />
-  <div class={["grip", which, { held: held === which }]} style:left={percent(at)} aria-hidden="true">
+  <div class={["grip", { held: held === which }]} style:left={percent(at)} aria-hidden="true">
     <span class="mono">{timecode(at)}</span>
   </div>
 {/snippet}
@@ -377,45 +404,43 @@
     close();
   }}
 >
+  <!-- A dialog can't fill the screen by itself, so this does. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    bind:this={stage}
-    class={["stage", { asleep: !awake, confirming }]}
+    bind:this={sheet}
+    class={["sheet", { asleep: full && !awake }]}
     onpointermove={moved}
     onpointerdown={moved}
-    onpointerleave={() => wake(500)}
-    onfocusin={() => wake()}
   >
-    <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-    <video
-      bind:this={video}
-      src={`${mediaUrl}/video/${recording.id}`}
-      autoplay
-      onclick={toggle}
-      ondblclick={fill}
-      onloadedmetadata={() => {
-        if (video.videoHeight) shape = lastShape = video.videoWidth / video.videoHeight;
-      }}
-      onseeked={arrived}
-      onplay={() => (playing = true)}
-      onpause={() => (playing = false)}
-      onerror={() => (unplayable = !confirming)}
-    ></video>
-    {#if apart}
-      <Sounds {video} url={`${mediaUrl}/sound/${recording.id}`} {levels} onfail={noSound} />
-    {/if}
-    {#if unplayable}
-      <p class="sorry">This computer can't play the video in here. The file itself is fine.</p>
-    {/if}
+    <div class={["stage", { dimmed: confirming }]}>
+      <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+      <video
+        bind:this={video}
+        src={`${mediaUrl}/video/${recording.id}`}
+        autoplay
+        onclick={toggle}
+        ondblclick={fill}
+        onloadedmetadata={() => {
+          if (video.videoHeight) shape = lastShape = video.videoWidth / video.videoHeight;
+        }}
+        onseeked={arrived}
+        onplay={() => (playing = true)}
+        onpause={() => {
+          playing = false;
+          if (!jumping) now = place();
+        }}
+        onerror={() => (unplayable = !confirming)}
+      ></video>
+      {#if apart}
+        <Sounds {video} url={`${mediaUrl}/sound/${recording.id}`} {levels} onfail={noSound} />
+      {/if}
+      {#if unplayable}
+        <p>This computer can't play the video in here. The file itself is fine.</p>
+      {/if}
+    </div>
 
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      class="controls top"
-      inert={confirming}
-      onpointerenter={() => (onControls = true)}
-      onpointerleave={() => (onControls = false)}
-    >
+    <div class={["side", { asking: confirming }]}>
       <input
         class="name editable"
         type="text"
@@ -430,34 +455,105 @@
           e.currentTarget.blur();
         }}
       />
-      <p class="mono facts">
-        {created.toLocaleDateString([], {
-          day: "numeric",
-          month: "short",
-          year: created.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-        })}, {clock(created)} · {size(recording.size_bytes)}
-      </p>
-      <Star
-        on={recording.favorite}
-        onclick={() => attempt(() => api.setFavorite(recording.id, !recording.favorite))}
-      />
-      <Tool label="Delete" keys="Delete" tip="down-left" onclick={ask}>
-        <svg viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M3.5 5.5h13M8 5.5v-2h4v2M5 5.5l.8 11h8.4l.8-11M8.5 8.5v5M11.5 8.5v5" />
-        </svg>
-      </Tool>
-      <Tool label="Close" keys="Esc" tip="down-left" onclick={close}>
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
-      </Tool>
+      <dl class="mono">
+        {#if canTrim}
+          <dt>Start</dt>
+          <dd>
+            <TimeField label="Start" value={start} changed={start > 0} onchange={(ms) => type("start", ms)} />
+          </dd>
+          <dt>End</dt>
+          <dd><TimeField label="End" value={end} changed={end < total} onchange={(ms) => type("end", ms)} /></dd>
+          <dt>Length</dt>
+          <dd>
+            <TimeField
+              label="Length"
+              value={end - start}
+              changed={trimmed}
+              onchange={(ms) => move("end", start + ms)}
+            />
+          </dd>
+        {:else}
+          <dt>Length</dt>
+          <dd>{timecode(total)}</dd>
+        {/if}
+        <dt>Size</dt>
+        <dd class={{ cut: trimmed }}>{trimmed ? `about ${size(cutBytes)}` : size(recording.size_bytes)}</dd>
+        <dt>Made</dt>
+        <dd>
+          {created.toLocaleDateString([], {
+            day: "numeric",
+            month: "short",
+            year: created.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+          })},
+          {clock(created)}
+        </dd>
+      </dl>
+      <div class="keep">
+        <Star
+          on={recording.favorite}
+          onclick={() => attempt(() => api.setFavorite(recording.id, !recording.favorite))}
+        />
+        <span class="muted">{recording.favorite ? "Favorite, always kept" : "Favorite"}</span>
+      </div>
+
+      <div class="copies">
+        {#if canTrim}
+          <Discord
+            length={end - start}
+            bytes={recording.size_bytes}
+            {changed}
+            {limit}
+            {compressing}
+            {busy}
+            onmake={compress}
+            {onlimit}
+          />
+        {/if}
+        <button class="button" title="Or press C" disabled={!!working} onclick={copy}>
+          {working === "copy" ? "Copying" : "Copy file"}
+        </button>
+      </div>
+
+      <div class="end">
+        {#if confirming}
+          <Confirm
+            question={`Delete “${shownTitle}”?`}
+            effect={`It frees ${size(recording.size_bytes)} and can't be brought back.`}
+            keep="Keep it"
+            go="Delete for good"
+            onkeep={() => (confirming = false)}
+            ongo={remove}
+          />
+        {:else}
+          <button class="button quiet delete" title="Or press Delete" onclick={ask}>Delete recording</button>
+        {/if}
+      </div>
     </div>
 
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="controls bottom"
+      class="deck"
       inert={confirming}
       onpointerenter={() => (onControls = true)}
       onpointerleave={() => (onControls = false)}
+      onfocusin={() => wake()}
     >
+      <button
+        bind:this={playButton}
+        class="button play"
+        aria-label={playing ? "Pause" : "Play"}
+        onclick={toggle}
+      >
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="currentColor">
+          {#if playing}
+            <rect x="5" y="4" width="3.5" height="12" rx="1" />
+            <rect x="11.5" y="4" width="3.5" height="12" rx="1" />
+          {:else}
+            <path d="M6.5 4.2v11.6a.6.6 0 0 0 .9.5l9-5.8a.6.6 0 0 0 0-1l-9-5.8a.6.6 0 0 0-.9.5z" />
+          {/if}
+        </svg>
+      </button>
+
       <div class="track" bind:this={track}>
         <div class="rail" style:--second={percent(second * 1000)}></div>
         <div class={["kept", { held }]} style:left={percent(start)} style:right={percent(total - end)}></div>
@@ -482,90 +578,25 @@
         {/if}
       </div>
 
-      <div class="bar">
-        <span bind:this={playButton}>
-          <Tool label={playing ? "Pause" : "Play"} keys="Space" onclick={toggle}>
-            <svg class="solid" viewBox="0 0 20 20" aria-hidden="true">
-              {#if playing}
-                <rect x="5" y="4" width="3.5" height="12" rx="1" />
-                <rect x="11.5" y="4" width="3.5" height="12" rx="1" />
-              {:else}
-                <path d="M6.5 4.2v11.6a.6.6 0 0 0 .9.5l9-5.8a.6.6 0 0 0 0-1l-9-5.8a.6.6 0 0 0-.9.5z" />
-              {/if}
-            </svg>
-          </Tool>
-        </span>
-        <p class="mono time">{timecode(now)} <span>/ {timecode(total)}</span></p>
-        {#if changed}
-          <p class="mono kept-note">
-            {[trimmed && `${timecode(end - start)}, about ${size(cutBytes)}`, sound].filter(Boolean).join(", ")}
-          </p>
-          <Tool label="Undo all changes" keys="R" onclick={reset}>
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M4 4v4.5h4.5M4.5 8.2a6.2 6.2 0 1 1-.6 3.8" />
-            </svg>
-          </Tool>
-        {/if}
-        <span class="room"></span>
-
+      {#if full}
+        <p class="mono">
+          {#if compressing !== undefined}
+            Making it fit {Math.round(compressing * 100)}%
+          {:else if working}
+            {working === "clip" ? "Saving" : "Copying"}
+          {:else}
+            {timecode(now)} / {timecode(total)}
+          {/if}
+        </p>
+      {/if}
+      <div class="tools">
         {#if split}
           <Volume bind:this={gameVolume} kind="game" keys="G" bind:level={levels.game} />
           <Volume bind:this={microphoneVolume} kind="microphone" keys="M" bind:level={levels.microphone} />
         {:else}
           <Volume bind:this={gameVolume} kind="everything" keys="M" bind:level={levels.game} />
         {/if}
-        <i></i>
-        {#if canTrim}
-          <Tool
-            label={compressing !== undefined
-              ? "Stop compressing"
-              : busy
-                ? "Another one is still being compressed"
-                : `Compress for Discord. ${plan.effect}`}
-            keys={plan.fits && !busy ? "D" : ""}
-            tip="up-left"
-            changed={compressing !== undefined}
-            disabled={compressing === undefined && (!plan.fits || busy)}
-            onclick={compress}
-          >
-            {#if compressing !== undefined}
-              <span class="mono" role="status">{Math.round(compressing * 100)}%</span>
-            {:else}
-              <svg viewBox="0 0 20 20" aria-hidden="true">
-                <path d="M10 2.5v5M7.5 5.5L10 8l2.5-2.5M10 17.5v-5M7.5 14.5L10 12l2.5 2.5M3.5 10h13" />
-              </svg>
-            {/if}
-          </Tool>
-          <Tool
-            label={limit === 10 ? "Fit it in 25 MB instead" : "Fit it in 10 MB instead"}
-            tip="up-left"
-            disabled={compressing !== undefined}
-            onclick={() => onlimit(limit === 10 ? 25 : 10)}
-          >
-            <span class="mono">{limit} MB</span>
-          </Tool>
-        {/if}
-        <Tool label="Copy file" keys="C" tip="up-left" disabled={working} onclick={copy}>
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <rect x="7" y="7" width="9.5" height="9.5" rx="2" />
-            <path d="M4.5 13A1 1 0 0 1 3.5 12V5.5a2 2 0 0 1 2-2H12a1 1 0 0 1 1 1" />
-          </svg>
-        </Tool>
-        {#if canTrim}
-          <Tool
-            label={changed ? "Save as a new clip. This one stays as it is" : "Save as a new clip, once you've changed something"}
-            keys={changed ? "S" : ""}
-            tip="up-left"
-            main
-            disabled={!changed || working}
-            onclick={saveClip}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M10 3v9M6.5 8.8L10 12.3l3.5-3.5M3.5 13v2a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-2" />
-            </svg>
-          </Tool>
-        {/if}
-        <Tool label="Fill the screen" keys="F" tip="up-left" onclick={fill}>
+        <Tool label={full ? "Leave full screen" : "Fill the screen"} keys="F" onclick={fill}>
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path d="M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4" />
           </svg>
@@ -573,32 +604,42 @@
       </div>
     </div>
 
-    {#if confirming}
-      <div class="sure">
-        <Confirm
-          question={`Delete “${shownTitle}”?`}
-          effect={`It frees ${size(recording.size_bytes)} and can't be brought back.`}
-          keep="Keep it"
-          go="Delete for good"
-          onkeep={() => (confirming = false)}
-          ongo={remove}
-        />
-      </div>
-    {/if}
+    <div class="foot" inert={confirming}>
+      <p class="mono">{timecode(now)} <span class="muted">/ {timecode(total)}</span></p>
+      <p class="plan muted">
+        {#if changed}
+          {trimmed ? "The part in amber" : "This"} becomes a new clip{sound && ` (${sound})`}. This one stays as
+          it is.
+        {:else if canTrim}
+          <Keys keys="I" /> starts the cut here, <Keys keys="O" /> ends it, <Keys keys="Space" /> plays.
+        {/if}
+      </p>
+      {#if changed}
+        <button class="button quiet" title="Or press R" onclick={reset}>{sound ? "Undo changes" : "Undo cut"}</button>
+      {/if}
+      <button class="button" onclick={close}>Close <Keys keys="Esc" /></button>
+      {#if canTrim}
+        <button class="button main" title="Or press S" disabled={!changed || !!working} onclick={saveClip}>
+          {working === "clip" ? "Saving…" : "Save as new clip"}
+        </button>
+      {/if}
+    </div>
   </div>
   {@render message()}
 </dialog>
 
 <style>
   dialog {
-    /* The video and nothing around it, as large as the window allows. */
-    width: min(100vw - 48px, max(640px, (100vh - 48px) * var(--shape)));
+    /* As wide as the video can be without anything below it leaving the window. */
+    width: min(100vw - 48px, max(672px, (100vh - 232px) * var(--shape) + 290px));
     max-width: none;
     max-height: calc(100vh - 48px);
     padding: 0;
-    overflow: visible;
-    background: none;
-    border: 0;
+    overflow: visible; /* tooltips may reach out of it */
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 16px;
+    box-shadow: var(--shade);
     color: var(--text);
     outline: none;
     transition:
@@ -608,8 +649,14 @@
   dialog[open] {
     animation: settle-in 420ms var(--settle);
   }
+  .sheet {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 232px;
+    gap: 16px 24px;
+    padding: 16px;
+  }
   dialog::backdrop {
-    background: rgba(18, 16, 13, 0.86);
+    background: rgba(18, 16, 13, 0.76);
     animation: dim 420ms var(--settle);
     transition: opacity 160ms var(--settle);
   }
@@ -630,178 +677,163 @@
     position: relative;
     aspect-ratio: var(--shape);
     width: 100%;
-    min-height: 240px;
-    max-height: calc(100vh - 48px);
-    background: #12110f;
-    border-radius: 12px;
-    box-shadow: var(--shade);
-  }
-  .stage:fullscreen {
-    max-height: none;
-    border-radius: 0;
+    max-height: calc(100vh - 232px);
   }
   video {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
-    border-radius: inherit;
+    background: #12110f;
+    border-radius: 10px;
     object-fit: contain;
     outline: none;
-    transition: opacity 420ms var(--settle);
   }
-  .confirming video {
-    opacity: 0.35;
-  }
-  .sorry {
+  .stage p {
     position: absolute;
     left: 24px;
-    top: 50%;
+    bottom: 24px;
     max-width: 36ch;
   }
-  .sure {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: min(400px, 100% - 48px);
-    transform: translate(-50%, -50%);
+
+  .side {
+    display: flex;
+    flex-direction: column;
+    /* As tall as the video, and scrolls if that is too little. */
+    height: 0;
+    min-height: 100%;
+    min-width: 0;
+    margin-left: -8px;
+    padding: 8px 8px 0;
+    overflow-y: auto;
+  }
+  .stage video {
+    transition: opacity 420ms var(--settle);
+  }
+  .dimmed video {
+    opacity: 0.35;
   }
 
-  /* Only their opacity changes, which costs the graphics card next to nothing during a game. */
-  .controls {
-    position: absolute;
-    left: 0;
-    right: 0;
+  .name {
+    flex: none;
+    margin: 0 0 0 -8px;
+    padding: 4px 8px;
+    font: 450 22px/1.3 var(--serif);
+  }
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
+    gap: 0 8px;
+    margin: 12px 0 8px;
+  }
+  dt {
+    color: var(--muted);
+  }
+  dd {
+    margin: 0;
+    line-height: 26px;
+    transition: color 250ms var(--settle);
+  }
+  /* In line with the text inside the fields. */
+  dd:not(:has(input)) {
+    padding-left: 9px;
+  }
+  .cut {
+    color: var(--amber);
+  }
+  .keep {
     display: flex;
-    text-shadow: 0 0 8px rgba(12, 10, 7, 0.7);
-    transition: opacity 250ms var(--settle);
-  }
-  .asleep {
-    cursor: none;
-  }
-  .asleep video {
-    cursor: none;
-  }
-  .asleep .controls,
-  .confirming .controls {
-    opacity: 0;
-    pointer-events: none;
-    transition-duration: 600ms;
-  }
-  .top {
-    top: 0;
     align-items: center;
     gap: 4px;
-    padding: 12px 12px 40px 16px;
-    background: linear-gradient(rgba(18, 16, 13, 0.78), transparent);
-    border-radius: 12px 12px 0 0;
+    margin-left: -8px;
   }
-  .bottom {
-    bottom: 0;
-    flex-direction: column;
-    gap: 6px;
-    padding: 48px 12px 10px;
-    background: linear-gradient(transparent, rgba(18, 16, 13, 0.86) 60%);
-    border-radius: 0 0 12px 12px;
+  /* The question takes their place. */
+  .asking :is(.keep, .copies) {
+    display: none;
   }
-  .stage:fullscreen .controls {
-    border-radius: 0;
+  .copies {
+    display: grid;
+    gap: 8px;
+    margin: 8px 0;
   }
-  .name {
-    flex: 0 1 auto;
-    min-width: 80px;
-    field-sizing: content;
-    padding: 2px 8px;
-    font: 450 19px/1.3 var(--serif);
+  .end {
+    margin-top: auto;
   }
-  .name:not(:hover, :focus) {
-    background-image: none;
-  }
-  .facts {
-    flex: 1;
-    min-width: 0;
-    margin-left: 8px;
-    overflow: hidden;
-    opacity: 0.75;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .delete {
+    margin-left: -16px;
   }
 
-  .bar {
+  .deck,
+  .foot {
+    grid-column: 1 / -1;
     display: flex;
     align-items: center;
+    gap: 8px;
+  }
+  .tools {
+    display: flex;
     gap: 2px;
   }
-  .bar p {
-    white-space: nowrap;
+  .play {
+    flex: none;
+    width: 40px;
+    padding: 0;
   }
-  .bar i {
-    width: 1px;
-    height: 18px;
-    margin: 0 6px;
-    background: rgba(255, 244, 226, 0.2);
-  }
-  .room {
-    flex: 1;
-  }
-  .solid {
-    fill: currentColor !important;
-    stroke: none !important;
-  }
-  .time {
-    margin: 0 8px 0 4px;
-  }
-  .time span {
-    opacity: 0.6;
-  }
-  .kept-note {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--amber);
-    text-overflow: ellipsis;
-  }
-
   .track {
     position: relative;
-    height: 28px;
-    margin: 0 10px;
+    flex: 1;
+    height: 40px;
+    margin: 0 16px;
   }
   .rail,
   .kept {
     position: absolute;
-    inset: 9px 0;
-    border-radius: 3px;
+    inset: 4px 0;
+    border-radius: 6px;
   }
   /* Marks along the film, one every second or so. */
   .rail {
-    background: linear-gradient(to right, rgba(18, 16, 13, 0.55) 1px, transparent 1px) left / var(--second)
-      100% repeat-x rgba(255, 244, 226, 0.24);
+    background: linear-gradient(to right, rgba(255, 236, 204, 0.13) 1px, transparent 1px) left
+      bottom / var(--second) 8px repeat-x var(--pressed);
   }
   .kept {
-    background: rgba(229, 169, 60, 0.5);
+    background: var(--amber-tint);
+    border-block: 1px solid var(--hairline-warm);
     border-radius: 0;
-    transition: background-color 250ms var(--settle);
+    transition:
+      left 320ms var(--settle),
+      right 320ms var(--settle),
+      background-color 250ms var(--settle);
   }
   .kept.held {
-    background: rgba(229, 169, 60, 0.7);
+    background: rgba(229, 169, 60, 0.2);
+    transition: background-color 250ms var(--settle);
   }
-  .head,
-  .mark {
+  .head {
     position: absolute;
-    top: 3px;
-    bottom: 3px;
+    top: 0;
+    bottom: 0;
     width: 2px;
     margin-left: -1px;
     background: var(--text);
     border-radius: 1px;
     pointer-events: none;
   }
+  /* Where the playhead was. Handles are pulled towards it. */
   .mark {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    width: 2px;
+    margin-left: -1px;
     background: rgba(255, 244, 226, 0.5);
+    border-radius: 1px;
+    pointer-events: none;
   }
   .mark.met {
-    top: -3px;
-    bottom: -3px;
+    top: -2px;
+    bottom: -2px;
     background: var(--amber-lit);
   }
   /* Each input is one thumb wider than the track, so a thumb's middle marks its time. */
@@ -810,7 +842,7 @@
     top: 0;
     left: -7px;
     width: calc(100% + 14px);
-    height: 28px;
+    height: 40px;
     margin: 0;
     appearance: none;
     background: none;
@@ -823,7 +855,7 @@
   .track input::-webkit-slider-thumb {
     appearance: none;
     width: 14px;
-    height: 28px;
+    height: 32px;
     background: transparent;
     border: 0;
   }
@@ -838,61 +870,125 @@
   /* What a handle looks like. The input over it does the work. */
   .grip {
     position: absolute;
-    top: 3px;
-    bottom: 3px;
-    width: 8px;
-    margin-left: -8px;
-    background: var(--amber);
-    border-radius: 4px 0 0 4px;
+    top: 4px;
+    bottom: 4px;
+    width: 14px;
+    margin-left: -7px;
+    background: linear-gradient(var(--on-amber), var(--on-amber)) center / 2px 12px no-repeat
+      var(--amber);
+    border-radius: 5px;
     pointer-events: none;
+    transition:
+      left 320ms var(--settle),
+      background-color 200ms var(--settle),
+      box-shadow 250ms var(--settle),
+      transform 250ms var(--settle);
+  }
+  .handle:hover + .grip {
+    background-color: var(--amber-lit);
+    transform: scaleY(1.14);
+  }
+  .handle:focus-visible + .grip {
+    box-shadow:
+      0 0 0 2px var(--surface),
+      0 0 0 4px var(--amber);
+  }
+  .grip.held.held {
+    background-color: var(--amber-lit);
+    box-shadow: 0 0 0 5px rgba(229, 169, 60, 0.16);
+    transform: scale(1.14, 1.2);
     transition:
       background-color 200ms var(--settle),
       box-shadow 250ms var(--settle),
       transform 250ms var(--settle);
   }
-  .grip.end {
-    margin-left: 0;
-    border-radius: 0 4px 4px 0;
-  }
-  .handle:hover + .grip,
-  .grip.held {
-    background-color: var(--amber-lit);
-    transform: scaleY(1.2);
-  }
-  .handle:focus-visible + .grip {
-    box-shadow:
-      0 0 0 2px #12110f,
-      0 0 0 4px var(--amber);
-  }
   .grip span {
     position: absolute;
-    bottom: calc(100% + 8px);
+    bottom: calc(100% + 10px);
+    z-index: 1;
     left: 50%;
     padding: 0 8px;
     background: var(--raised);
+    border: 1px solid var(--hairline-warm);
     border-radius: 6px;
     color: var(--amber);
     line-height: 22px;
-    text-shadow: none;
     opacity: 0;
-    transform: translateX(-50%);
-    transition: opacity 200ms var(--settle);
+    transform: translate(-50%, 4px);
+    transition:
+      opacity 200ms var(--settle),
+      transform 250ms var(--settle);
   }
   .handle:hover + .grip span,
   .handle:focus-visible + .grip span,
   .grip.held span {
     opacity: 1;
+    transform: translate(-50%, 0);
   }
 
-  @media (max-width: 860px) {
+  .foot {
+    min-height: 40px;
+  }
+  .foot .mono {
+    font-size: 13px;
+  }
+  .plan {
+    flex: 1;
+    min-width: 0;
+    padding: 0 16px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  /* With the screen filled there is only the video, and the timeline over it. */
+  .sheet:fullscreen {
+    display: block;
+    padding: 0;
+    background: #12110f;
+  }
+  .sheet:fullscreen .stage {
+    height: 100%;
+    max-height: none;
+  }
+  .sheet:fullscreen video {
+    border-radius: 0;
+  }
+  .sheet:fullscreen :is(.side, .foot) {
+    display: none;
+  }
+  .sheet:fullscreen .deck {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 64px 24px 20px;
+    background: linear-gradient(transparent, rgba(18, 16, 13, 0.86) 60%);
+    transition: opacity 250ms var(--settle);
+  }
+  .asleep,
+  .asleep video {
+    cursor: none;
+  }
+  .asleep .deck {
+    opacity: 0;
+    pointer-events: none;
+    transition-duration: 600ms;
+  }
+
+  @media (max-height: 600px) {
+    .asking dl {
+      display: none;
+    }
+  }
+  @media (max-width: 960px) {
     dialog {
       width: calc(100vw - 24px);
+      max-height: calc(100vh - 24px);
     }
-    .facts {
-      visibility: hidden;
+    .sheet {
+      grid-template-columns: minmax(0, 1fr) 208px;
+      gap: 8px 16px;
     }
-    .time span {
-      display: none;
+    dl {
+      margin: 8px 0 4px;
     }
   }
 </style>

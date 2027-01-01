@@ -182,8 +182,16 @@ Check 'the version is the new one' ((Get-ItemProperty $registry).DisplayVersion 
 Check 'files that openclip no longer has are gone' (-not (Test-Path $dropped | Where-Object { $_ }))
 Same 'clips, settings and library are the same after the update' $before
 Check 'the game still reports kills' (Test-Path $reports)
-Start-Process $startMenu
+Write-Host "`n== Update the way openclip does it by itself"
+Set-Content "$app\third-party.txt" 'an old version of this file'
+# Not with -Wait, which would also wait for the openclip that this opens.
+$p = Start-Process $setup '/P', '/UPDATE', '/R', '/ARGS', '--recording' -PassThru
 WaitFor 'the updated openclip opens' { Window }
+WaitFor 'the installer is done' { $p.HasExited }
+Check 'its files are the new ones' ((Get-Item "$app\third-party.txt").Length -gt 100)
+$line = (Get-CimInstance Win32_Process -Filter "name='openclip.exe'").CommandLine
+Check "it was told to record ($line)" ($line -match '--recording')
+Same 'clips, settings and library are the same after that too' $before
 Stop-Process -Name openclip
 Start-Sleep 1
 

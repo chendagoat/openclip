@@ -187,6 +187,8 @@ struct Uncut {
 }
 
 impl Controller {
+    /// What is in the folder but not in the library is left to [`Self::unlisted`], because looking at
+    /// many files would hold up the window.
     pub fn open(data_dir: &Path, default_recordings_dir: &Path) -> Result<Self> {
         let settings = Settings::load(&data_dir.join("settings.json"))?;
         let this = Self {
@@ -217,7 +219,6 @@ impl Controller {
         let _ = fs::remove_dir_all(this.data_dir.join("sounds"));
         this.drop_old_copies();
         this.drop_unfinished();
-        this.find_recordings();
         // A move that was cut off leaves the originals where they were, and part of a copy here.
         let dir = this.recordings_dir();
         for r in this.outside(&dir) {
@@ -405,6 +406,11 @@ impl Controller {
             stopped && self.status().buffering
         })?;
         Ok(stopped)
+    }
+
+    /// Whether the recorder is on, and not only because of a game.
+    pub fn is_on_by_hand(&self) -> bool {
+        self.status().buffering && !lock(&self.game).owns_recorder
     }
 
     fn with_highlights(&self, open: Option<Game>) -> Option<Game> {
@@ -668,6 +674,7 @@ impl Controller {
     /// Saves highlights if it's time to. To be called about twice a second. Trouble goes into the
     /// log and [`Self::highlight_problem`], because the player is in the middle of a game.
     pub fn save_highlights(&self) -> Vec<Recording> {
+        lock(&self.plays).forget_short(Instant::now(), self.buffer());
         if !self.highlights_are_due() {
             return Vec::new();
         }
@@ -702,6 +709,8 @@ impl Controller {
 
     /// Saves every play there is, because the recorder is about to stop.
     fn save_last_plays(&self, r: &mut Box<dyn Recorder>) -> Option<Uncut> {
+        let buffer = self.buffer();
+        lock(&self.plays).forget_all_short(buffer);
         if lock(&self.plays).is_empty() {
             return None;
         }
@@ -709,7 +718,7 @@ impl Controller {
             self.forget_plays();
             return None;
         }
-        self.save_plays(r, |plays, ends| plays.take_all(ends, self.buffer()))
+        self.save_plays(r, |plays, ends| plays.take_all(ends, buffer))
     }
 
     fn forget_plays(&self) {
@@ -1229,13 +1238,22 @@ impl Controller {
 
     /// Lists what openclip made in the recordings folder and doesn't know of.
     fn find_recordings(&self) {
-        let Some(ffmpeg) = &self.ffmpeg else { return };
+        self.adopt(self.unlisted());
+    }
+
+    /// The files in the folder that should be in the library. While something is being recorded,
+    /// its unfinished file is one of them.
+    pub fn unlisted(&self) -> Vec<PathBuf> {
         let dir = self.recordings_dir();
-        let strays = lock(&self.library).strays(&dir).unwrap_or_else(|e| {
+        lock(&self.library).strays(&dir).unwrap_or_else(|e| {
             log::warn!("could not look for recordings in {}: {e}", dir.display());
             Vec::new()
-        });
-        for path in strays {
+        })
+    }
+
+    pub fn adopt(&self, files: Vec<PathBuf>) {
+        let Some(ffmpeg) = &self.ffmpeg else { return };
+        for path in files {
             // Files that can't be played stay out. Looking takes a while, so the library isn't
             // kept locked for it.
             let Ok(duration) = ffmpeg.duration_ms(&path) else { continue };
@@ -1390,12 +1408,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::highlights::What;
+    use crate::highlights::{Around, What};
     use std::sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
         Arc,
     };
     use tempfile::TempDir;
+
+    /// Opens it and finds what isn't listed, as the app does.
+    fn open(data_dir: &Path, recordings_dir: &Path) -> Result<Controller> {
+        let c = Controller::open(data_dir, recordings_dir)?;
+        c.adopt(c.unlisted());
+        Ok(c)
+    }
 
     /// Writes small files where the engine would write videos.
     #[derive(Default)]
@@ -1488,7 +1513,7 @@ mod tests {
 
     fn controller() -> (TempDir, Controller, Arc<Mutex<Vec<Settings>>>) {
         let dir = tempfile::tempdir().unwrap();
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
         let fake = Fake::default();
         let starts = fake.starts.clone();
         c.set_recorder(Box::new(fake));
@@ -1498,7 +1523,7 @@ mod tests {
     #[test]
     fn nothing_breaks_before_the_engine_is_ready() {
         let dir = tempfile::tempdir().unwrap();
-        let c = Controller::open(dir.path(), dir.path()).unwrap();
+        let c = open(dir.path(), dir.path()).unwrap();
         assert!(!c.status().ready);
         assert!(matches!(c.save_clip(), Err(Error::NotReady)));
         assert!(matches!(c.toggle_session(), Err(Error::NotReady)));
@@ -1663,7 +1688,7 @@ mod tests {
         let part = moving::unfinished(&new.join(left.path.file_name().unwrap()));
         fs::write(&part, "half").unwrap();
 
-        let c = Controller::open(&dir.path().join("data"), dir.path()).unwrap();
+        let c = open(&dir.path().join("data"), dir.path()).unwrap();
         assert_eq!(c.recordings().len(), 2);
         assert_eq!(c.recording(moved.id).unwrap().title, "Ace");
         assert_eq!(c.outside(&new), [left]);
@@ -1700,7 +1725,7 @@ mod tests {
         c.save_clip().unwrap();
         c.update_settings(before).unwrap(); // from a window that hasn't heard of it yet
         drop(c);
-        let c = Controller::open(&dir.path().join("data"), dir.path()).unwrap();
+        let c = open(&dir.path().join("data"), dir.path()).unwrap();
         assert_eq!(c.settings().wayland_token.as_deref(), Some("token"));
     }
 
@@ -1711,7 +1736,7 @@ mod tests {
         assert!(!before.started);
         c.start().unwrap();
         c.update_settings(before).unwrap();
-        let reopen = || Controller::open(&dir.path().join("data"), dir.path()).unwrap();
+        let reopen = || open(&dir.path().join("data"), dir.path()).unwrap();
         assert!(reopen().settings().started);
     }
 
@@ -1790,7 +1815,7 @@ mod tests {
         let videos = dir.path().join("videos");
         video(&videos.join("Clip from my holiday.mp4"));
         video(&videos.join("Clip 2026-12-31 19-07-00.mp4"));
-        let c = Controller::open(&dir.path().join("data"), &videos).unwrap();
+        let c = open(&dir.path().join("data"), &videos).unwrap();
         assert_eq!(c.recordings().len(), 1);
     }
 
@@ -1799,7 +1824,7 @@ mod tests {
         let run = |before: Settings, encoder: &str| {
             let dir = tempfile::tempdir().unwrap();
             before.save(&dir.path().join("data/settings.json")).unwrap();
-            let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+            let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
             let fake = Fake { encoder: Some(encoder.into()), ..Default::default() };
             let starts = fake.starts.clone();
             c.set_recorder(Box::new(fake));
@@ -1841,7 +1866,7 @@ mod tests {
         let old = dir.path().join("data/thumbnails/1.jpg");
         fs::create_dir_all(old.parent().unwrap()).unwrap();
         fs::write(&old, "of something else").unwrap();
-        let c = Controller::open(&dir.path().join("data"), &videos).unwrap();
+        let c = open(&dir.path().join("data"), &videos).unwrap();
         let shown = c.thumbnail(c.recordings()[0].id).unwrap();
         assert_ne!(fs::read(shown).unwrap(), b"of something else");
     }
@@ -1901,7 +1926,7 @@ mod tests {
 
     fn breakable() -> (TempDir, Controller, Arc<AtomicBool>) {
         let dir = tempfile::tempdir().unwrap();
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
         let fake = Fake::default();
         let broken = fake.broken.clone();
         c.set_recorder(Box::new(fake));
@@ -1922,7 +1947,7 @@ mod tests {
     #[test]
     fn a_recorder_that_wont_start_is_tried_again_later() {
         let dir = tempfile::tempdir().unwrap();
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
         let fake = Fake::default();
         let (broken, refuses) = (fake.broken.clone(), fake.refuses.clone());
         c.set_recorder(Box::new(fake));
@@ -1958,7 +1983,7 @@ mod tests {
     #[test]
     fn notices_what_would_spoil_a_recording() {
         let dir = tempfile::tempdir().unwrap();
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
         let fake = Fake::default();
         let (blind, late) = (fake.blind.clone(), fake.late.clone());
         c.set_recorder(Box::new(fake));
@@ -2058,7 +2083,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(ok.success());
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
         let fake = Fake { video: Some(film), ..Default::default() };
         let broken = fake.broken.clone();
         c.set_recorder(Box::new(fake));
@@ -2087,7 +2112,9 @@ mod tests {
     fn kill(ago: u64, mode: &str) -> Moment {
         let at = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
         let ask = mode == "deathmatch";
-        Moment { at, game: Game::Cs2, what: What::Kill, place: "Mirage".into(), ask }
+        let around = Around { before: Duration::from_secs(5), after: Duration::from_secs(4) };
+        let place = "Mirage".into();
+        Moment { at, game: Game::Cs2, what: What::Kill, place, ask, around, at_least: 1 }
     }
 
     fn files(dir: &TempDir) -> Vec<String> {
@@ -2296,7 +2323,7 @@ mod tests {
         c.trim(highlight.id, (0, 2_000), Levels::default()).unwrap();
         c.save_clip().unwrap();
         drop(c);
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
         assert_eq!(c.recordings().len(), 3);
         assert_eq!(c.recordings().iter().filter(|r| r.is_highlight()).count(), 1);
         assert!(!c.settings().starts_by_itself());
@@ -2338,7 +2365,7 @@ mod tests {
         assert_eq!(read(c.settings()), (Some(false), false, Some("mine".into())));
         assert!(!c.settings().cs2_shown);
         c.set_cs2_told().unwrap();
-        let again = Controller::open(&dir.path().join("data"), dir.path()).unwrap();
+        let again = open(&dir.path().join("data"), dir.path()).unwrap();
         assert_eq!(read(again.settings()), (Some(false), true, Some("mine".into())));
     }
 
@@ -2368,7 +2395,7 @@ mod tests {
         for name in ours.iter().chain(&theirs) {
             fs::write(videos.join(name), "x").unwrap();
         }
-        Controller::open(&dir.path().join("data"), &videos).unwrap();
+        open(&dir.path().join("data"), &videos).unwrap();
         for name in ours {
             assert!(!videos.join(name).exists(), "{name}");
         }
@@ -2398,14 +2425,14 @@ mod tests {
         assert!(c.follow_game(Some(Game::Cs2), false).unwrap() && c.status().buffering);
         c.save_clip().unwrap();
         drop(c);
-        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
         assert!(!c.settings().starts_by_itself());
     }
 
     #[test]
     fn a_game_waits_until_openclip_has_loaded() {
         let dir = tempfile::tempdir().unwrap();
-        let c = Controller::open(dir.path(), dir.path()).unwrap();
+        let c = open(dir.path(), dir.path()).unwrap();
         c.set_highlights(Game::Cs2, true).unwrap();
         c.set_cs2_told().unwrap();
         assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
@@ -2545,7 +2572,9 @@ mod tests {
         c.set_highlights(game, true).unwrap();
         assert!(c.follow_game(Some(game), false).unwrap());
         assert_eq!(c.open_game(), Some(game));
-        add(&c, vec![Moment { game, what: What::Complete, ..kill(14, "competitive") }]);
+        let around = Around { before: Duration::from_secs(15), after: Duration::from_secs(4) };
+        let complete = What::Complete;
+        add(&c, vec![Moment { game, what: complete, around, ..kill(14, "competitive") }]);
         let made = c.save_highlights().remove(0);
         assert_eq!(
             (made.title.as_str(), made.game.as_deref()),

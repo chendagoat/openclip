@@ -59,6 +59,8 @@ pub struct Snapshot {
     version: &'static str,
     /// A newer openclip, if one was found.
     update: Option<Update>,
+    /// How much of it has arrived, from 0 to 1, while it is being installed.
+    updating: Option<f64>,
     /// How many recordings are in another folder than the one in the settings.
     elsewhere: usize,
     /// How far along moving them is, from 0 to 1, if they are being moved.
@@ -106,6 +108,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         windows: cfg!(windows),
         version: env!("CARGO_PKG_VERSION"),
         update: state.update.lock().unwrap().clone(),
+        updating: *state.updating.lock().unwrap(),
         elsewhere: elsewhere.len(),
         moving: state.moving.lock().unwrap().as_ref().map(|m| m.done),
         discord: presence::is_possible(),
@@ -390,6 +393,12 @@ pub fn open_update(app: AppHandle) -> Reply<()> {
     let update = app.state::<AppState>().update.lock().unwrap().clone();
     let url = update.ok_or("there is no update")?.url;
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Installs the newer version and opens it. If that works, openclip closes.
+#[tauri::command(async)]
+pub fn install_update(app: AppHandle) -> Reply<()> {
+    update::install(&app)
 }
 
 /// While the window listens for a new hotkey, the current ones must not fire.
