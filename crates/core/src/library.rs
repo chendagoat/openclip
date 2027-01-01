@@ -50,6 +50,9 @@ struct Index {
     /// that, no limit deletes anything.
     #[serde(default)]
     damaged: bool,
+    /// The file was missing, and no recordings were in reach. If some turn up, they had one.
+    #[serde(default)]
+    lost: bool,
 }
 
 impl Index {
@@ -83,7 +86,7 @@ impl Index {
             });
         }
         log::warn!("recovered {} recordings from the damaged library", recordings.len());
-        Self { next_id: 0, recordings, damaged: true }
+        Self { next_id: 0, recordings, damaged: true, lost: false }
     }
 }
 
@@ -122,7 +125,18 @@ impl Library {
     /// The file was missing or didn't have every recording, and their stars with it.
     pub fn set_damaged(&mut self) -> Result<()> {
         self.index.damaged = true;
+        self.index.lost = false;
         self.save()
+    }
+
+    /// The file was missing, and nothing can tell yet whether it had anything in it.
+    pub fn set_lost(&mut self) -> Result<()> {
+        self.index.lost = true;
+        self.save()
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.index.lost
     }
 
     /// The player knows that stars may be missing, so limits apply again.

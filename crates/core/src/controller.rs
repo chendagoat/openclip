@@ -16,7 +16,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicUsize, Ordering::SeqCst},
         Mutex, MutexGuard, PoisonError, TryLockError,
     },
     time::{Duration, Instant},
@@ -143,8 +143,8 @@ pub struct Controller {
     status: Mutex<Status>,
     settings: Mutex<Settings>,
     library: Mutex<Library>,
-    /// Whether every video that was there at the start is in the library. See [`Self::search_first`].
-    searched: AtomicBool,
+    /// How many searches for videos that are not listed still run. See [`Self::search_first`].
+    searches: AtomicUsize,
     /// The settings the recorder was last started with.
     recording_with: Mutex<Settings>,
     /// What the recorder remembers begins here at the earliest.
@@ -184,6 +184,16 @@ struct GameRun {
     leave_off: bool,
 }
 
+/// A search for videos that aren't listed. There can be two: the one at the start, and another in a
+/// folder that was chosen meanwhile.
+struct Search<'a>(&'a AtomicUsize);
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
 /// Everything the recorder remembered, and which parts of it to keep.
 struct Uncut {
     path: PathBuf,
@@ -208,6 +218,12 @@ impl Controller {
             // If it can't be saved, the next start finds it missing again.
             if let Err(e) = library.set_damaged() {
                 log::warn!("could not note that down: {e}");
+            }
+        }
+        if !has_videos && !library_file.exists() && had_settings && settings.started {
+            // There may have been recordings, which will turn up once their drive is back.
+            if let Err(e) = library.set_lost() {
+                log::warn!("could not note down that the list is missing: {e}");
             }
         }
         if !had_settings && (has_videos || !library.is_empty()) {
@@ -235,7 +251,7 @@ impl Controller {
             session_game: Mutex::default(),
             settings: Mutex::new(settings),
             library: Mutex::new(library),
-            searched: AtomicBool::default(),
+            searches: AtomicUsize::new(1),
             making_thumbnail: Mutex::default(),
             taking_sound: Mutex::default(),
             exporting: Mutex::default(),
@@ -905,7 +921,7 @@ impl Controller {
 
     /// Whether videos may still be missing from the library, because openclip just started.
     pub fn is_searching(&self) -> bool {
-        !self.searched.load(SeqCst)
+        self.searches.load(SeqCst) > 0
     }
 
     /// The player has read that, or that the limits were lost with the settings. The limits apply again
@@ -1309,7 +1325,7 @@ impl Controller {
             return;
         }
         // Nobody can confirm that while some are still missing.
-        let searched = self.searched.swap(false, SeqCst);
+        let _search = self.search();
         if let Err(e) = lock(&self.library).set_damaged() {
             log::warn!("could not note down that stars may be missing: {e}");
         }
@@ -1317,9 +1333,6 @@ impl Controller {
             log::warn!("could not note down that the limits may be wrong: {e}");
         }
         self.adopt(files);
-        if searched {
-            self.searched.store(true, SeqCst);
-        }
     }
 
     /// The files in the folder that should be in the library. While something is being recorded,
@@ -1334,8 +1347,20 @@ impl Controller {
 
     /// Lists what [`Self::unlisted`] found at the start.
     pub fn search_first(&self, files: Vec<PathBuf>) {
+        let _search = Search(&self.searches);
+        // The library was gone while these were out of reach, as on a drive that wasn't plugged in.
+        if !files.is_empty() && lock(&self.library).is_lost() {
+            if let Err(e) = lock(&self.library).set_damaged() {
+                log::warn!("could not note down that stars may be missing: {e}");
+            }
+        }
         self.adopt(files);
-        self.searched.store(true, SeqCst);
+    }
+
+    /// Goes on until what it returns is dropped.
+    fn search(&self) -> Search<'_> {
+        self.searches.fetch_add(1, SeqCst);
+        Search(&self.searches)
     }
 
     fn adopt(&self, files: Vec<PathBuf>) {
@@ -1500,7 +1525,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::highlights::{Around, What};
-    use std::sync::Arc;
+    use std::sync::{atomic::AtomicBool, Arc};
     use tempfile::TempDir;
 
     /// Opens it and finds what isn't listed, as the app does.
@@ -2641,6 +2666,43 @@ mod tests {
         c.accept_library().unwrap();
         overflow(&c);
         assert_eq!(c.recordings().len(), 1, "the limit works again");
+    }
+
+    #[test]
+    fn a_library_lost_while_the_drive_was_away_is_noticed_later() {
+        let (dir, favorite) = damaged(|text| text.into());
+        let (videos, away) = (dir.path().join("videos"), dir.path().join("away"));
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::rename(&videos, &away).unwrap();
+        for _ in 0..2 {
+            assert!(!reopen(&dir).library_damaged(), "nothing to ask about yet");
+        }
+        // Something new is recorded meanwhile, which writes a library again.
+        let c = reopen(&dir);
+        lock(&c.library).keep_undecided().unwrap();
+        drop(c);
+        let _ = fs::remove_dir_all(&videos);
+        fs::rename(&away, &videos).unwrap();
+        let c = reopen(&dir);
+        assert_eq!(c.recordings().len(), 3);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+        assert!(c.library_damaged());
+        c.accept_library().unwrap();
+        drop(c);
+        assert!(!reopen(&dir).library_damaged(), "asked only once");
+    }
+
+    #[test]
+    fn a_search_that_ends_does_not_end_another() {
+        let (dir, _) = damaged(|_| "{not json".into());
+        let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let chosen = c.search();
+        c.search_first(c.unlisted());
+        assert!(c.is_searching() && c.accept_library().is_err());
+        drop(chosen);
+        assert!(!c.is_searching());
+        c.accept_library().unwrap();
     }
 
     #[test]
