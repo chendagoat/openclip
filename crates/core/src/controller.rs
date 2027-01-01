@@ -131,6 +131,20 @@ pub struct Recovery {
     pub running: bool,
 }
 
+/// How many recordings would go, and their size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Deletes {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+/// What each limit would delete if the player allowed it. Nothing for one that already may.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct RoomAsked {
+    pub storage: Deletes,
+    pub highlights: Deletes,
+}
+
 /// From when to when, in milliseconds.
 pub type Range = (u64, u64);
 
@@ -152,6 +166,8 @@ pub struct Controller {
     last_recovery: Mutex<Option<Instant>>,
     retry: Mutex<Retry>,
     watch: Mutex<Watch>,
+    /// What is free on the drive, if that is less than the player wants to be warned of.
+    drive_low: Mutex<Option<u64>>,
     /// The game that is open now, if highlights of it are on.
     open_game: Mutex<Option<Game>>,
     /// What is played during the session. It may be closed by the time the session ends.
@@ -231,6 +247,7 @@ impl Controller {
             last_recovery: Mutex::default(),
             retry: Mutex::default(),
             watch: Mutex::default(),
+            drive_low: Mutex::default(),
             open_game: Mutex::default(),
             session_game: Mutex::default(),
             settings: Mutex::new(settings),
@@ -628,7 +645,7 @@ impl Controller {
         }
         drop((watch, recorder));
 
-        let enough = (2 * settings.clip_bytes()).max(1_000_000_000);
+        let enough = settings.last_space();
         // In steps, or the window would hear of every byte.
         let free = self.free_space().filter(|&free| free < enough);
         now.little_space = free.map(|free| free / 50_000_000 * 50_000_000);
@@ -653,6 +670,58 @@ impl Controller {
     fn free_space(&self) -> Option<u64> {
         let dir = self.recordings_dir();
         dir.ancestors().find(|d| d.exists()).and_then(|d| fs4::available_space(d).ok())
+    }
+
+    /// Looks at the drive, with the recorder on or off, and returns whether there is something new to
+    /// show. To be called every few seconds.
+    pub fn check_drive(&self) -> bool {
+        self.look_at_drive(self.free_space())
+    }
+
+    fn look_at_drive(&self, free: Option<u64>) -> bool {
+        // An unplugged drive isn't full.
+        let Some(free) = free else { return false };
+        let settings = self.settings();
+        let changed = {
+            let mut low = lock(&self.drive_low);
+            let enough = settings.enough_space(low.is_some() || settings.space_warned);
+            // In steps, or the window would hear of every byte.
+            let now = (settings.space_warning && free < enough)
+                .then_some(free / 100_000_000 * 100_000_000);
+            std::mem::replace(&mut *low, now) != now
+        };
+        if settings.space_warned && free >= settings.enough_space(true) {
+            if let Err(e) = self.note(|s| s.space_warned = false) {
+                log::warn!("could not note down that the drive has space again: {e}");
+            }
+        }
+        changed
+    }
+
+    /// What is free on the drive, if that is little.
+    pub fn drive_low(&self) -> Option<u64> {
+        lock(&self.drive_low).filter(|_| self.settings().space_warning)
+    }
+
+    /// Whether the player still has to be told.
+    pub fn warns_of_drive(&self) -> bool {
+        self.drive_low().is_some() && !self.settings().space_warned
+    }
+
+    /// The player has read it. It comes again once there was enough space in between.
+    pub fn close_drive_warning(&self) -> Result<()> {
+        self.note(|s| s.space_warned = true)
+    }
+
+    /// For how long a session can run until the last warning about space.
+    pub fn session_room(&self) -> Option<Duration> {
+        self.free_space().map(|free| self.session_room_in(free))
+    }
+
+    fn session_room_in(&self, free: u64) -> Duration {
+        let settings = lock(&self.recording_with);
+        let left = free.saturating_sub(settings.last_space());
+        Duration::from_secs(left / settings.bytes_per_second())
     }
 
     /// OBS would write half a clip and call it saved.
@@ -893,6 +962,52 @@ impl Controller {
         (plan.len(), plan.iter().filter_map(|&id| library.get(id).ok()).map(|r| r.size_bytes).sum())
     }
 
+    /// What the limits would delete right now if the player said yes. Nothing while another question
+    /// comes first: whether the stars and the limits are right.
+    pub fn asks_for_room(&self) -> RoomAsked {
+        let settings = self.settings();
+        if settings.limits_lost || self.is_searching() || self.library_damaged() {
+            return RoomAsked::default();
+        }
+        let ask = |may: bool, limit_gb, highlights| {
+            let (count, bytes) = if may { (0, 0) } else { self.would_delete(limit_gb, highlights) };
+            Deletes { count, bytes }
+        };
+        RoomAsked {
+            storage: ask(settings.storage_limit_deletes, settings.storage_limit_gb, false),
+            highlights: ask(settings.highlight_limit_deletes, settings.highlight_limit_gb, true),
+        }
+    }
+
+    /// The player lets one limit or both delete the oldest, now and from now on.
+    pub fn make_room(&self, storage: bool, highlights: bool) -> Result<()> {
+        self.note(|s| {
+            s.storage_limit_deletes |= storage;
+            s.highlight_limit_deletes |= highlights;
+        })?;
+        self.enforce_limit();
+        Ok(())
+    }
+
+    /// The player doesn't want to decide about that now.
+    pub fn put_off_room(&self) -> Result<()> {
+        self.note(|s| s.room_asked = true)
+    }
+
+    /// Sets a limit after the player was shown what it deletes. Both are saved together, so that the
+    /// yes can't count for the limit there was before.
+    pub fn agree_to_limit(&self, limit_gb: u32, highlights: bool) -> Result<()> {
+        self.note(|s| {
+            if highlights {
+                (s.highlight_limit_gb, s.highlight_limit_deletes) = (limit_gb, true);
+            } else {
+                (s.storage_limit_gb, s.storage_limit_deletes) = (limit_gb, true);
+            }
+        })?;
+        self.enforce_limit();
+        Ok(())
+    }
+
     pub fn keep_undecided(&self) -> Result<()> {
         lock(&self.library).keep_undecided()
     }
@@ -977,12 +1092,18 @@ impl Controller {
     }
 
     fn edit_settings(&self, edit: impl FnOnce(&Settings) -> Result<Settings>) -> Result<()> {
+        let limits = |s: &Settings| (s.storage_limit_gb, s.highlight_limit_gb);
         let (old, new) = {
             let mut settings = lock(&self.settings);
             let mut new = edit(&settings)?.sanitized();
             // The window may not have heard yet of what the recorder noted down here.
             new.started |= settings.started;
             new.limits_lost = settings.limits_lost;
+            // Only the player can say that, and is asked again about another limit.
+            new.storage_limit_deletes = settings.storage_limit_deletes;
+            new.highlight_limit_deletes = settings.highlight_limit_deletes;
+            new.room_asked = settings.room_asked && limits(&new) == limits(&settings);
+            new.space_warned = settings.space_warned;
             new.picture_chosen = settings.picture_chosen || new.picture() != settings.picture();
             new.wayland_token = settings.wayland_token.clone();
             // These go together with the file in the game's folder, and have methods of their own.
@@ -1003,7 +1124,6 @@ impl Controller {
         if new.recordings_dir != old.recordings_dir {
             self.find_old_recordings();
         }
-        let limits = |s: &Settings| (s.storage_limit_gb, s.highlight_limit_gb);
         if limits(&new) != limits(&old) {
             self.enforce_limit();
         }
@@ -1362,16 +1482,19 @@ impl Controller {
         }
     }
 
-    /// Deletes nothing while the limits may not be the player's own.
+    /// Deletes nothing while the limits may not be the player's own, or before the player has said
+    /// that they may delete.
     fn enforce_limit(&self) {
         let settings = self.settings();
         if settings.limits_lost {
             return;
         }
-        let limits =
-            [(settings.storage_limit_bytes(), false), (settings.highlight_limit_bytes(), true)];
-        for (limit, highlights) in limits {
-            let Some(limit) = limit else { continue };
+        let limits = [
+            (settings.storage_limit_bytes(), settings.storage_limit_deletes, false),
+            (settings.highlight_limit_bytes(), settings.highlight_limit_deletes, true),
+        ];
+        for (limit, may_delete, highlights) in limits {
+            let Some(limit) = limit.filter(|_| may_delete) else { continue };
             let gone = lock(&self.library).enforce_limit(limit, highlights);
             for id in gone {
                 let _ = fs::remove_file(self.thumbnail_path(id));
@@ -2434,6 +2557,7 @@ mod tests {
         lock(&c.library).pretend_size(600_000_000);
         assert_eq!(c.would_delete(1, true), (2, 1_200_000_000));
         assert_eq!((c.would_delete(1, false), c.would_delete(0, true)), ((0, 0), (0, 0)));
+        say_yes(&c);
         c.change_settings(changes(r#"{"highlight_limit_gb":1}"#)).unwrap();
         assert_eq!(c.recordings().iter().filter(|r| r.is_highlight()).count(), 1);
         assert_eq!(c.recordings().len(), 2);
@@ -2461,10 +2585,218 @@ mod tests {
         c
     }
 
-    /// Far over both limits.
+    /// As if the player had said that both limits may delete.
+    fn say_yes(c: &Controller) {
+        c.note(|s| (s.storage_limit_deletes, s.highlight_limit_deletes) = (true, true)).unwrap();
+    }
+
+    /// Far over both limits, which may delete.
     fn overflow(c: &Controller) {
+        say_yes(c);
         lock(&c.library).pretend_size(60_000_000_000);
         c.enforce_limit();
+    }
+
+    /// Three clips and three highlights, each 60 GB, and nobody has said yet that a limit may delete.
+    fn crowded() -> (TempDir, Controller) {
+        let (dir, c, _) = controller();
+        c.start().unwrap();
+        for n in 1..=3 {
+            c.save_clip().unwrap();
+            let name = format!("Clip 2026-01-01 00-00-00 highlight {n}.mp4");
+            let path = dir.path().join("videos").join(name);
+            fs::write(&path, "x").unwrap();
+            lock(&c.library).add_highlight(&path, "1 kill", 1_000, false).unwrap();
+        }
+        lock(&c.library).pretend_size(60_000_000_000);
+        (dir, c)
+    }
+
+    /// How many clips and how many highlights there are.
+    fn kinds(c: &Controller) -> (usize, usize) {
+        let all = c.recordings();
+        let highlights = all.iter().filter(|r| r.is_highlight()).count();
+        (all.len() - highlights, highlights)
+    }
+
+    #[test]
+    fn a_limit_deletes_nothing_before_a_yes() {
+        let (dir, c) = crowded();
+        c.enforce_limit();
+        assert_eq!(kinds(&c), (3, 3));
+        let asked = c.asks_for_room();
+        assert_eq!((asked.storage.count, asked.highlights.count), (2, 2));
+        assert_eq!(asked.storage.bytes, 120_000_000_000);
+        // Still to be asked, but not by itself.
+        c.put_off_room().unwrap();
+        c.enforce_limit();
+        assert!(c.settings().room_asked && c.asks_for_room() == asked);
+        assert_eq!(kinds(&c), (3, 3));
+        c.make_room(true, true).unwrap();
+        assert_eq!(kinds(&c), (1, 1));
+        assert_eq!(c.asks_for_room(), RoomAsked::default());
+        drop(c);
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let s = c.settings();
+        assert!(s.storage_limit_deletes && s.highlight_limit_deletes, "asked only once");
+    }
+
+    #[test]
+    fn a_yes_counts_for_one_limit_only() {
+        let (_dir, c) = crowded();
+        c.make_room(false, true).unwrap();
+        assert_eq!(kinds(&c), (3, 1));
+        assert_eq!((c.asks_for_room().storage.count, c.asks_for_room().highlights.count), (2, 0));
+        c.make_room(true, false).unwrap();
+        assert_eq!(kinds(&c), (1, 1));
+    }
+
+    #[test]
+    fn a_lower_limit_that_was_confirmed_deletes() {
+        let (_dir, c) = crowded();
+        c.agree_to_limit(100, false).unwrap();
+        assert_eq!((c.settings().storage_limit_gb, kinds(&c)), (100, (1, 3)));
+        c.agree_to_limit(130, true).unwrap();
+        assert_eq!((c.settings().highlight_limit_gb, kinds(&c)), (130, (1, 2)));
+    }
+
+    #[test]
+    fn a_limit_that_cannot_be_saved_deletes_nothing() {
+        let (dir, c) = crowded();
+        let before = c.settings();
+        // Something in the way of the new file, as a full drive would be.
+        fs::create_dir(dir.path().join("data/settings.json.tmp")).unwrap();
+        assert!(c.agree_to_limit(10, false).is_err() && c.make_room(true, true).is_err());
+        assert_eq!(c.settings(), before);
+        assert_eq!(kinds(&c), (3, 3));
+    }
+
+    #[test]
+    fn the_window_cannot_give_the_yes() {
+        let (_dir, c) = crowded();
+        let change = r#"{"storage_limit_deletes":true,"highlight_limit_deletes":true,"room_asked":true,"storage_limit_gb":10}"#;
+        c.change_settings(changes(change)).unwrap();
+        let s = c.settings();
+        assert!(!s.storage_limit_deletes && !s.highlight_limit_deletes && !s.room_asked);
+        assert_eq!((s.storage_limit_gb, kinds(&c)), (10, (3, 3)));
+    }
+
+    #[test]
+    fn another_limit_is_asked_about_again() {
+        let (_dir, c) = crowded();
+        c.put_off_room().unwrap();
+        c.change_settings(changes(r#"{"fps":30}"#)).unwrap();
+        assert!(c.settings().room_asked);
+        c.change_settings(changes(r#"{"storage_limit_gb":100}"#)).unwrap();
+        assert!(!c.settings().room_asked);
+    }
+
+    #[test]
+    fn nobody_is_asked_about_room_while_stars_may_be_missing() {
+        let (dir, _) = damaged(|_| "{not json".into());
+        let c = reopen(&dir);
+        lock(&c.library).pretend_size(60_000_000_000);
+        assert_eq!(c.asks_for_room(), RoomAsked::default());
+        c.accept_library().unwrap();
+        c.enforce_limit();
+        assert_eq!((c.recordings().len(), c.asks_for_room().storage.count), (3, 2));
+        c.note(|s| s.limits_lost = true).unwrap();
+        assert_eq!(c.asks_for_room(), RoomAsked::default());
+    }
+
+    #[test]
+    fn a_yes_that_cannot_be_read_is_none() {
+        let (dir, c) = crowded();
+        say_yes(&c);
+        drop(c);
+        let file = dir.path().join("data/settings.json");
+        rewrite(file, |t| {
+            t.replace("\"storage_limit_deletes\": true", "\"storage_limit_deletes\": 7")
+        });
+        let s = reopen(&dir).settings();
+        assert!(!s.storage_limit_deletes && s.highlight_limit_deletes);
+    }
+
+    #[test]
+    fn warns_once_when_the_drive_gets_full() {
+        let (_dir, c, _) = controller();
+        let look = |gb: f64| {
+            c.look_at_drive(Some((gb * 1e9) as u64));
+            (c.drive_low().is_some(), c.warns_of_drive())
+        };
+        assert_eq!(look(10.1), (false, false));
+        assert_eq!(look(9.9), (true, true));
+        assert_eq!(c.drive_low(), Some(9_900_000_000));
+        assert_eq!(look(10.1), (true, true), "until someone has read it");
+        c.close_drive_warning().unwrap();
+        // Around the line, and up to just below where it is armed again.
+        for gb in [9.9, 10.1, 3.0, 11.9, 9.0] {
+            assert_eq!(look(gb), (true, false), "{gb}");
+        }
+        assert_eq!(look(12.0), (false, false));
+        assert_eq!(look(11.0), (false, false));
+        assert_eq!(look(9.9), (true, true));
+    }
+
+    #[test]
+    fn only_a_visible_change_of_the_drive_counts() {
+        let (_dir, c, _) = controller();
+        assert!(!c.look_at_drive(Some(50_000_000_000)));
+        assert!(c.look_at_drive(Some(9_910_000_000)));
+        assert!(!c.look_at_drive(Some(9_950_000_000)));
+        assert!(c.look_at_drive(Some(9_890_000_000)));
+        assert!(c.look_at_drive(Some(50_000_000_000)));
+    }
+
+    #[test]
+    fn a_restart_does_not_warn_again() {
+        let (dir, c, _) = controller();
+        c.look_at_drive(Some(9_000_000_000));
+        c.close_drive_warning().unwrap();
+        // The window can't change that either.
+        c.update_settings(Settings::default()).unwrap();
+        drop(c);
+        let c = reopen(&dir);
+        c.look_at_drive(Some(11_000_000_000));
+        assert!(c.drive_low().is_some() && !c.warns_of_drive());
+        // Space that came back while openclip was closed counts too.
+        drop(c);
+        let c = reopen(&dir);
+        c.look_at_drive(Some(50_000_000_000));
+        c.look_at_drive(Some(9_000_000_000));
+        assert!(c.warns_of_drive());
+    }
+
+    #[test]
+    fn the_drive_warning_can_be_turned_off() {
+        let (_dir, c, _) = controller();
+        c.look_at_drive(Some(1_000_000));
+        c.change_settings(changes(r#"{"space_warning":false}"#)).unwrap();
+        assert!(!c.warns_of_drive() && c.drive_low().is_none(), "right away");
+        c.change_settings(changes(r#"{"space_warning":true,"space_warning_gb":25}"#)).unwrap();
+        c.look_at_drive(Some(24_000_000_000));
+        assert!(c.warns_of_drive());
+        c.change_settings(changes(r#"{"space_warning_gb":0}"#)).unwrap();
+        assert_eq!(c.settings().space_warning_gb, 1);
+    }
+
+    #[test]
+    fn an_unknown_drive_changes_nothing() {
+        let (_dir, c, _) = controller();
+        assert!(!c.look_at_drive(None) && c.drive_low().is_none());
+        c.look_at_drive(Some(9_000_000_000));
+        assert!(!c.look_at_drive(None) && c.warns_of_drive());
+    }
+
+    #[test]
+    fn says_how_long_a_session_can_run() {
+        let (_dir, c, _) = controller();
+        lock(&c.recording_with).bitrate_kbps = 19_400; // 2.5 MB each second
+        let room = |bytes| c.session_room_in(bytes).as_secs();
+        assert_eq!(room(1_000_000_000), 0); // where the last alarm is
+        assert_eq!(room(500_000_000), 0);
+        assert_eq!(room(10_000_000_000), 3_600);
+        assert!(c.session_room().is_some());
     }
 
     #[test]
@@ -2631,6 +2963,7 @@ mod tests {
         fs::remove_dir_all(&data).unwrap();
         let c = open(&data, &dir.path().join("usual")).unwrap();
         assert!(!c.library_damaged() && !c.settings().limits_lost, "looks new");
+        say_yes(&c);
         // A new limit in the same change would delete right away.
         let old = Settings { recordings_dir: Some(videos), storage_limit_gb: 20, ..c.settings() };
         let _ = c.update_settings(old);

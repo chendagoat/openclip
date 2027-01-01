@@ -45,6 +45,19 @@ pub struct Settings {
     /// ones here are right. Until then they delete nothing. Written before the limits, so a file that
     /// was cut off after them still says so.
     pub limits_lost: bool,
+    /// The player has said that [`Self::storage_limit_gb`] may delete the oldest. Without this it
+    /// deletes nothing, so a yes that was lost is asked for again.
+    pub storage_limit_deletes: bool,
+    /// The same for [`Self::highlight_limit_gb`].
+    pub highlight_limit_deletes: bool,
+    /// The player has put off that question, so it doesn't come by itself again.
+    pub room_asked: bool,
+    /// Say so when the drive that recordings go to is almost full.
+    pub space_warning: bool,
+    /// What has to be free on it for that not to happen.
+    pub space_warning_gb: u32,
+    /// The player has read that, and it hasn't had enough space since.
+    pub space_warned: bool,
     /// 0 means no limit.
     pub storage_limit_gb: u32,
     /// What copies for Discord have to fit in: 20, which everyone can send since August 2026, or 10.
@@ -97,6 +110,12 @@ impl Default for Settings {
             clip_hotkey: "F8".into(),
             session_hotkey: "F9".into(),
             limits_lost: false,
+            storage_limit_deletes: false,
+            highlight_limit_deletes: false,
+            room_asked: false,
+            space_warning: true,
+            space_warning_gb: 10,
+            space_warned: false,
             storage_limit_gb: 50,
             discord_limit_mb: 20,
             start_buffer_on_launch: true,
@@ -185,6 +204,7 @@ impl Settings {
         self.fps = self.fps.clamp(15, 240);
         self.bitrate_kbps = self.bitrate_kbps.clamp(1_000, 150_000);
         self.discord_limit_mb = if self.discord_limit_mb > 10 { 20 } else { 10 };
+        self.space_warning_gb = self.space_warning_gb.clamp(1, 1_000);
         self.cs2 = self.cs2.sanitized();
         // H.264 needs even dimensions.
         self.output_height = self.output_height.map(|h| h.clamp(360, 4320) & !1);
@@ -206,7 +226,27 @@ impl Settings {
 
     /// About what one clip takes, sound included.
     pub fn clip_bytes(&self) -> u64 {
-        u64::from(self.buffer_seconds) * (u64::from(self.bitrate_kbps) + 600) * 125
+        u64::from(self.buffer_seconds) * self.bytes_per_second()
+    }
+
+    pub(crate) fn bytes_per_second(&self) -> u64 {
+        (u64::from(self.bitrate_kbps) + 600) * 125
+    }
+
+    /// With less than this left on the drive, recording is about to end.
+    pub(crate) fn last_space(&self) -> u64 {
+        (2 * self.clip_bytes()).max(1_000_000_000)
+    }
+
+    /// How much has to be free for the drive not to count as almost full. More once it does, so that
+    /// a drive around the line doesn't go back and forth.
+    pub(crate) fn enough_space(&self, was_low: bool) -> u64 {
+        let line = u64::from(self.space_warning_gb) * 1_000_000_000;
+        if was_low {
+            line + line / 5
+        } else {
+            line
+        }
     }
 
     /// A little under what Discord allows, so it fits whichever way the megabytes are counted.
