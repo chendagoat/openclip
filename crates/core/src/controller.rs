@@ -48,6 +48,10 @@ pub trait Recorder: Send {
         None
     }
     fn encoder(&self) -> Option<String>;
+    /// The one that the next start will try first.
+    fn likely_encoder(&self) -> Option<String> {
+        None
+    }
     fn wayland_token(&self) -> Option<String>;
     /// The microphones that are plugged in now, without the system's default.
     fn microphones(&self) -> RecorderResult<Vec<Microphone>>;
@@ -321,12 +325,15 @@ impl Controller {
             return Ok(());
         }
         let mut settings = self.settings();
+        // Known beforehand, it takes one start. A second one can take many seconds.
+        if let Some(lighter) = self.lighter_at_first(r.likely_encoder().as_deref()) {
+            settings = lighter;
+        }
         r.configure(&settings, &self.recordings_dir());
         // A moment can come in while the recorder stops. What it remembers from now on isn't of it.
         self.forget_plays();
         r.start().map_err(Error::Recorder)?;
         if let Some(lighter) = self.lighter_at_first(r.encoder().as_deref()) {
-            log::info!("the processor has to record, so the picture is lighter from the start");
             r.stop().map_err(Error::Recorder)?;
             r.configure(&lighter, &self.recordings_dir());
             r.start().map_err(Error::Recorder)?;
@@ -357,6 +364,7 @@ impl Controller {
         if !encoder.is_some_and(is_processor) || settings.started || settings.picture_chosen {
             return None;
         }
+        log::info!("the processor has to record, so the picture is lighter from the start");
         settings.lighten();
         if let Err(e) = settings.save(&self.data_dir.join("settings.json")) {
             log::warn!("could not note down the lighter picture: {e}");
@@ -1536,7 +1544,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::highlights::{Around, What};
-    use std::sync::{atomic::AtomicBool, Arc};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize},
+        Arc,
+    };
     use tempfile::TempDir;
 
     /// Opens it and finds what isn't listed, as the app does.
@@ -1558,6 +1569,8 @@ mod tests {
         blind: Arc<AtomicBool>,
         late: Arc<AtomicBool>,
         encoder: Option<String>,
+        likely: Option<String>,
+        began: Arc<AtomicUsize>,
         /// What every clip holds. Empty files would do for anything that isn't cut.
         video: Option<PathBuf>,
         starts: Arc<Mutex<Vec<Settings>>>,
@@ -1584,6 +1597,7 @@ mod tests {
                 return Err("no encoder".into());
             }
             self.running = true;
+            self.began.fetch_add(1, SeqCst);
             Ok(())
         }
         fn stop(&mut self) -> RecorderResult<Option<PathBuf>> {
@@ -1626,6 +1640,9 @@ mod tests {
         }
         fn encoder(&self) -> Option<String> {
             Some(self.encoder.clone().unwrap_or("fake".into()))
+        }
+        fn likely_encoder(&self) -> Option<String> {
+            self.likely.clone()
         }
         fn wayland_token(&self) -> Option<String> {
             Some("token".into())
@@ -1976,6 +1993,31 @@ mod tests {
         assert_eq!(run(chosen.clone(), PROCESSOR), chosen.picture());
         assert_eq!(run(Settings { started: true, ..Default::default() }, PROCESSOR), usual);
         assert_eq!(run(Settings { picture_chosen: true, ..Default::default() }, PROCESSOR), usual);
+    }
+
+    /// Starting a second time takes seconds on a slow computer, and what happens meanwhile is lost.
+    #[test]
+    fn a_processor_that_will_record_starts_lighter_at_once() {
+        let begin = |likely: &str, encoder: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+            let fake = Fake {
+                likely: Some(likely.into()),
+                encoder: Some(encoder.into()),
+                ..Default::default()
+            };
+            let (began, starts) = (fake.began.clone(), fake.starts.clone());
+            c.set_recorder(Box::new(fake));
+            c.start().unwrap();
+            let used = starts.lock().unwrap().last().unwrap().picture();
+            assert_eq!(used, c.settings().picture());
+            (began.load(SeqCst), used)
+        };
+        let (card, lighter) = ("h264_texture_amf", (Some(720), 30, 10_000));
+        assert_eq!(begin(PROCESSOR_OF_A_MAC, PROCESSOR_OF_A_MAC), (1, lighter));
+        assert_eq!(begin(card, card), (1, Settings::default().picture()));
+        // The card was there and didn't work.
+        assert_eq!(begin(card, PROCESSOR), (2, lighter));
     }
 
     #[test]

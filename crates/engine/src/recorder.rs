@@ -137,6 +137,18 @@ impl ObsRecorder {
         self.running.as_ref().map(|r| r.encoder.as_str())
     }
 
+    /// The encoder that the next start will try first.
+    pub fn likely_encoder(&self) -> Option<String> {
+        let capabilities = self.context.capabilities().ok()?;
+        let mut encoders = capabilities
+            .select_video_encoder()
+            .codec("h264")
+            .prefer_hardware()
+            .matches()
+            .into_iter();
+        encoders.next().map(|encoder| encoder.id().to_owned())
+    }
+
     /// Starts keeping the last seconds of play.
     pub fn start(&mut self) -> Result<()> {
         if self.running.is_some() {
@@ -707,6 +719,9 @@ impl Recorder for ObsRecorder {
     }
     fn encoder(&self) -> Option<String> {
         ObsRecorder::encoder(self).map(str::to_owned)
+    }
+    fn likely_encoder(&self) -> Option<String> {
+        ObsRecorder::likely_encoder(self)
     }
     fn wayland_token(&self) -> Option<String> {
         ObsRecorder::wayland_token(self)
