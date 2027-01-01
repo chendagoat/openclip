@@ -38,7 +38,12 @@ for thread in report["threads"]:
 }
 
 ok() { echo "ok: $1"; }
-fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; crash; kill -- "-$pid" 2>/dev/null || true; exit 1; }
+# GitHub shows this next to the failed step, also to people who can't open the log.
+announce() {
+  { echo "FAILED: $1"; tail -n 40 "$log"; } | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }' | sed 's/^/::error::/'
+  echo
+}
+fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; announce "$1"; crash; kill -- "-$pid" 2>/dev/null || true; exit 1; }
 # In a group of its own, because an AppImage is a program that starts another.
 set -m
 start() { "$openclip" >"$log" 2>&1 & pid=$!; }
