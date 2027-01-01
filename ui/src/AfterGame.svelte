@@ -36,7 +36,7 @@
     <h2>{title}</h2>
     <p>
       openclip saved {all === 1 ? "a moment" : "your best moments"} while you played. Highlights are with
-      your clips, and the oldest make room for new ones.
+      your clips, and have a storage limit of their own.
     </p>
     {#if highlights.length}
       <div class="some">

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Settings, Snapshot } from "./api";
-import { around, discord, effects, folderEffect, highlightDelay, highlightLimit, lighter, lost, movedMessage, spoken, warnings } from "./effects";
+import { around, discord, driveWarning, effects, folderEffect, highlightDelay, highlightLimit, lighter, lost, movedMessage, roomQuestion, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -85,8 +85,43 @@ test("how late highlights are saved", () => {
 });
 
 test("says what the highlights' limit does", () => {
-  expect(highlightLimit(10, 2e9)).toContain("2.0 GB");
-  expect(highlightLimit(0, 2e9)).toContain("No highlight is ever deleted");
+  expect(highlightLimit(10, 2e9, true)).toContain("2.0 GB");
+  expect(highlightLimit(0, 2e9, true)).toContain("No highlight is ever deleted");
+});
+
+test("a limit promises nothing that the player hasn't allowed", () => {
+  expect(effects(settings, 0).limit).toContain("openclip asks before it deletes the oldest");
+  expect(effects({ ...settings, storage_limit_deletes: true }, 0).limit).toContain("the oldest recordings go first");
+  expect(highlightLimit(10, 0, false)).toContain("openclip asks before it deletes the oldest");
+  expect(highlightLimit(10, 0, true)).toContain("the oldest highlights go first");
+});
+
+test("asks about exactly what would go", () => {
+  const none = { count: 0, bytes: 0 };
+  const ask = (storage: object, highlights: object) =>
+    roomQuestion({
+      room: { storage: { ...none, ...storage }, highlights: { ...none, ...highlights } },
+      settings: { ...settings, highlight_limit_gb: 10 },
+    } as Snapshot);
+  expect(ask({}, {})).toBeUndefined();
+  const one = ask({ count: 1, bytes: 5e8 }, {})!;
+  expect(one.over).toBe("Your clips and sessions take more than 50 GB.");
+  expect(one.effect).toContain("The oldest recording, 500 MB, would go now and can't be brought back.");
+  expect(one.effect).toContain("Favorites stay");
+  expect(ask({}, { count: 2, bytes: 1e9 })!.over).toBe("Your highlights take more than 10 GB.");
+  const both = ask({ count: 4, bytes: 2e9 }, { count: 2, bytes: 1e9 })!;
+  expect(both.over).toBe("Your clips and sessions take more than 50 GB, and your highlights more than 10 GB.");
+  expect(both.effect).toContain("The 6 oldest recordings, 3.0 GB in all, would go now");
+});
+
+test("says so once about a drive that is almost full", () => {
+  const say = (drive_low: number | null, little_space: number | null = null) =>
+    driveWarning({ drive_low, settings, status: { condition: { little_space } } } as Snapshot);
+  expect(say(null)).toBeUndefined();
+  expect(say(7.5e9)!.text).toContain("7.5 GB is left, enough for about 100 clips");
+  expect(say(8e7)!.text).toContain("enough for about 1 clip.");
+  expect(say(0)!.text).toContain("Nothing is left");
+  expect(say(5e8, 5e8)).toBeUndefined(); // the last warning says it already
 });
 
 test("says what a Discord copy will look like", () => {

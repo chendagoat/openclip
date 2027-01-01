@@ -67,6 +67,10 @@ export interface Day<T> {
   items: T[];
 }
 
+/** What takes the most space first. The newest of the same size comes first, if it did before. */
+export const largestFirst = <T extends { size_bytes: number }>(items: T[]): T[] =>
+  [...items].sort((a, b) => b.size_bytes - a.size_bytes);
+
 /** Groups recordings, already newest first, under the day they were made. */
 export function byDay<T extends { created_at: string }>(items: T[], now = new Date()): Day<T>[] {
   const yesterday = new Date(now);

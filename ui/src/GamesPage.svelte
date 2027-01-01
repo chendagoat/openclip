@@ -71,7 +71,7 @@
   <div>
     <Row
       name="Space for highlights, in gigabytes"
-      effect={highlightLimit(snap.settings.highlight_limit_gb, snap.highlight_bytes)}
+      effect={highlightLimit(snap.settings.highlight_limit_gb, snap.highlight_bytes, snap.settings.highlight_limit_deletes)}
     >
       <Limit
         label="Space for highlights"

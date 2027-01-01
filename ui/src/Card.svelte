@@ -8,6 +8,8 @@
   interface Props {
     recording: Recording;
     thumbnailsUrl: string;
+    /** Say how large it is and not which game it's from. */
+    sized?: boolean;
     /** Its place in line as the list settles in. */
     order: number;
     onopen: () => void;
@@ -22,6 +24,7 @@
   let {
     recording,
     thumbnailsUrl,
+    sized = false,
     order,
     onopen,
     onfavorite,
@@ -71,7 +74,7 @@
       </span>
     </span>
     <span class="title" {title}>{title}</span>
-    <span class="meta mono muted">{clock(created)} / {recording.game ?? size(recording.size_bytes)}</span>
+    <span class="meta mono muted">{clock(created)} / {(!sized && recording.game) || size(recording.size_bytes)}</span>
   </button>
   {#if renaming}
     <input

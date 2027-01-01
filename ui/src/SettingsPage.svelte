@@ -371,6 +371,23 @@
         onset={(storage_limit_gb) => set({ storage_limit_gb })}
       />
     </Row>
+    <Row name="Warn when the drive is almost full, in gigabytes" also="storage space gb free disk low warning" effect={does.space}>
+      <div class="warn">
+        <Switch
+          label="Warn when the drive is almost full"
+          checked={s.space_warning}
+          onchange={(space_warning) => set({ space_warning })}
+        />
+        {#if s.space_warning}
+          <Choice
+            label="Warn when less than this is free, in gigabytes"
+            value={s.space_warning_gb}
+            options={[5, 10, 25, 50].map((gb) => [gb, String(gb)])}
+            onchange={(space_warning_gb) => set({ space_warning_gb })}
+          />
+        {/if}
+      </div>
+    </Row>
   </div>
 </section>
 
@@ -465,6 +482,13 @@
     padding: 12px 16px;
     background: var(--amber-tint);
     border-radius: 12px;
+  }
+  .warn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    min-height: 40px;
   }
   .updates {
     display: flex;

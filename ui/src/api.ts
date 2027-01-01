@@ -54,6 +54,14 @@ export interface Settings {
   /** The limits were lost with the settings file, and delete nothing until the player has read that. */
   readonly limits_lost: boolean;
   storage_limit_gb: number;
+  /** The player has said that the limit may delete the oldest. Until then it deletes nothing. */
+  readonly storage_limit_deletes: boolean;
+  readonly highlight_limit_deletes: boolean;
+  /** That question was put off, so it doesn't come by itself. */
+  readonly room_asked: boolean;
+  /** Say so when less than this is free on the drive. */
+  space_warning: boolean;
+  space_warning_gb: number;
   /** What copies for Discord have to fit in. */
   discord_limit_mb: number;
   start_buffer_on_launch: boolean;
@@ -127,6 +135,12 @@ export interface Snapshot {
   library_damaged: boolean;
   /** Videos may still be missing from the library, because openclip just started. */
   searching: boolean;
+  /** What each limit would delete, if it may not yet. */
+  room: { storage: Amount; highlights: Amount };
+  /** What is free on the drive, if that is little. */
+  drive_low: number | null;
+  /** The player still has to be told. */
+  drive_warning: boolean;
   /** The games that openclip knows and that run on this system. */
   games: Connection[];
   /** Whether openclip can show itself on Discord. */
@@ -190,6 +204,13 @@ export const api = {
   /** What a storage limit would delete right away. */
   wouldDelete: (limitGb: number, highlights: boolean) =>
     invoke<Amount>("would_delete", { limitGb, highlights }),
+  /** Lets the limits delete the oldest, now and from now on. */
+  makeRoom: (storage: boolean, highlights: boolean) => invoke("make_room", { storage, highlights }),
+  putOffRoom: () => invoke("put_off_room"),
+  /** Sets a limit that the player has agreed to, with what it deletes. */
+  agreeToLimit: (limitGb: number, highlights: boolean) =>
+    invoke("agree_to_limit", { limitGb, highlights }),
+  closeDriveWarning: () => invoke("close_drive_warning"),
   rename: (id: number, title: string) => invoke("rename", { id, title }),
   setFavorite: (id: number, favorite: boolean) => invoke("set_favorite", { id, favorite }),
   remove: (id: number) => invoke("delete", { id }),

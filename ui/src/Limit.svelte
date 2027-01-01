@@ -46,12 +46,12 @@
   <div class="ask">
     <Confirm
       question={`Make room by deleting ${one ? `a ${noun}` : `${gone.count} ${noun}s`}?`}
-      effect={`${limit} GB is less than you've kept. Your oldest ${noun}${one ? "" : "s"} that aren't favorites would go now, ${size(gone.bytes)} in all, and can't be brought back.`}
+      effect={`${limit} GB is less than you've kept. Your oldest ${noun}${one ? "" : "s"} that aren't favorites would go now, ${size(gone.bytes)} in all, and can't be brought back. From then on, the oldest make room for new ones.`}
       keep={value ? `Stay at ${value} GB` : "Keep everything"}
       go={`Delete and use ${limit} GB`}
       onkeep={() => (asking = undefined)}
       ongo={async () => {
-        await onset(limit);
+        await attempt(() => api.agreeToLimit(limit, highlights));
         asking = undefined;
       }}
     />

@@ -76,8 +76,11 @@ export function effects(s: Settings, used: number, highlighted = "", windows = t
     discord: s.discord_presence
       ? "While the recorder is on, your Discord profile says you're using openclip and for which game. It shows none of your clips, and Discord has to be open on this computer."
       : "Discord hears nothing from openclip.",
+    space: s.space_warning
+      ? `Says so once when less than ${s.space_warning_gb} GB is free, also while the recorder is off, but never over a game.`
+      : "You'd only hear about it while recording, when there is hardly room for another clip.",
     limit: s.storage_limit_gb
-      ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. When it's full, the oldest recordings go first. Favorites stay.${highlighted ? " Highlights have their own limit under Games." : ""}`
+      ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. ${s.storage_limit_deletes ? "When it's full, the oldest recordings go first." : "When it's full, openclip asks before it deletes the oldest."} Favorites stay.${highlighted ? " Highlights have their own limit under Games." : ""}`
       : `Nothing is ever deleted to make room. You've used ${size(used)} so far.`,
   };
 }
@@ -97,9 +100,9 @@ export const highlightDelay = (buffer: number, before: number, after = 4) =>
   Math.max(after, buffer - before - margin(buffer));
 
 /** What the highlights' own storage limit does. */
-export const highlightLimit = (limitGb: number, used: number) =>
+export const highlightLimit = (limitGb: number, used: number, deletes: boolean) =>
   limitGb
-    ? `You've used ${size(used)}. When it's full, the oldest highlights go first. Favorites stay, and so do your own clips and sessions.`
+    ? `You've used ${size(used)}. When it's full, ${deletes ? "the oldest highlights go first" : "openclip asks before it deletes the oldest"}. Favorites stay, and so do your own clips and sessions.`
     : `No highlight is ever deleted to make room. You've used ${size(used)} so far.`;
 
 type Picture = Pick<Settings, "output_height" | "fps" | "bitrate_kbps">;
@@ -170,6 +173,29 @@ export function warnings({ status, settings: s }: Pick<Snapshot, "status" | "set
       text: `${little_space ? `About ${size(little_space)} is` : "Nothing is"} left. Clips can't be saved once it runs out.`,
     });
   return list;
+}
+
+/** What to ask before a limit deletes for the first time, or nothing if none is exceeded. */
+export function roomQuestion({ room, settings: s }: Pick<Snapshot, "room" | "settings">) {
+  const count = room.storage.count + room.highlights.count;
+  if (!count) return;
+  const bytes = size(room.storage.bytes + room.highlights.bytes);
+  const clips = room.storage.count && `our clips and sessions take more than ${s.storage_limit_gb} GB`;
+  const highlights = room.highlights.count && `our highlights ${clips ? "" : "take "}more than ${s.highlight_limit_gb} GB`;
+  return {
+    over: `Y${[clips, highlights].filter(Boolean).join(", and y")}.`,
+    effect: `${count === 1 ? `The oldest recording, ${bytes},` : `The ${count} oldest recordings, ${bytes} in all,`} would go now and can't be brought back. From then on, the oldest make room for new ones. Favorites stay.`,
+  };
+}
+
+/** What to say about a drive that is almost full, unless the warning about the next clip says it. */
+export function driveWarning({ drive_low, settings: s, status }: Pick<Snapshot, "drive_low" | "settings" | "status">) {
+  if (drive_low === null || status.condition.little_space !== null) return;
+  const clips = Math.floor(drive_low / bytesFor(s.buffer_seconds, s));
+  return {
+    strong: "Your recordings drive is getting full.",
+    text: `${drive_low ? `About ${size(drive_low)} is left, enough for about ${clips} clip${clips === 1 ? "" : "s"}.` : "Nothing is left."} Once it's full, nothing more can be saved.`,
+  };
 }
 
 const recordings = (n: number) => `${n} recording${n === 1 ? "" : "s"}`;

@@ -2,14 +2,15 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick } from "svelte";
   import { api, type Copied, type Cut, type Recording, type Snapshot } from "./api";
-  import { byDay, displayTitle, duration, size } from "./format";
+  import { byDay, displayTitle, duration, largestFirst, size } from "./format";
   import { find, gamesIn } from "./find";
   import { offered } from "./games";
-  import { discord, lost, spoken, warnings } from "./effects";
+  import { discord, driveWarning, lost, roomQuestion, spoken, warnings } from "./effects";
   import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
   import CloudPage from "./CloudPage.svelte";
   import Confirm from "./Confirm.svelte";
+  import DriveWarning from "./DriveWarning.svelte";
   import GameNotice from "./GameNotice.svelte";
   import GameOffer from "./GameOffer.svelte";
   import GamesPage from "./GamesPage.svelte";
@@ -17,6 +18,7 @@
   import Menu, { type Item } from "./Menu.svelte";
   import Player from "./Player.svelte";
   import Recorder from "./Recorder.svelte";
+  import RoomQuestion from "./RoomQuestion.svelte";
   import Search from "./Search.svelte";
   import SettingsPage from "./SettingsPage.svelte";
   import UpdateButton from "./UpdateButton.svelte";
@@ -51,7 +53,10 @@
   /** The right-click menu of a recording. */
   let menu = $state.raw<{ id: number; x: number; y: number }>();
   /** What the player put off until the window is next opened. */
-  let later = $state({ notice: false, offer: false, highlights: false });
+  let later = $state({ notice: false, offer: false, highlights: false, room: false, drive: false });
+  /** The player wants to answer now whether the limits may delete. */
+  let deciding = $state(false);
+  let largest = $state(false);
   let deleting = $state(false);
   let renamingId = $state<number>();
   let sought = $state("");
@@ -72,8 +77,13 @@
   const played = $derived(gamesIn(shelved));
   /** The chosen game, unless there is nothing of it on this shelf. */
   const game = $derived(played.length > 1 && played.some((g) => g.name === only) ? only : undefined);
-  const shown = $derived(find(game ? shelved.filter((r) => r.game === game) : shelved, sought));
-  const days = $derived(byDay(shown.slice(0, room)));
+  const found = $derived(find(game ? shelved.filter((r) => r.game === game) : shelved, sought));
+  const shown = $derived(largest ? largestFirst(found) : found);
+  const days = $derived(
+    largest && shown.length
+      ? [{ key: "largest", name: "Largest", date: "first", items: shown.slice(0, room) }]
+      : byDay(shown.slice(0, room)),
+  );
   const order = $derived(new Map(shown.slice(0, 13).map((r, i) => [r.id, i])));
   const open = $derived(recordings.find((r) => r.id === openId));
   const pointedAt = $derived(recordings.find((r) => r.id === menu?.id));
@@ -92,6 +102,14 @@
   $effect(() => {
     if (playing) later.highlights = false; // there is something new to ask about afterwards
   });
+  const crowded = $derived(snap && roomQuestion(snap));
+  const filling = $derived(snap && driveWarning(snap));
+  $effect(() => {
+    if (!crowded) later.room = deciding = false;
+  });
+  $effect(() => {
+    if (!snap?.drive_warning) later.drive = false; // it may fill up again
+  });
   const highlights = $derived(recordings.filter((r) => r.highlight));
   /** The player is shown once what highlights are, after the first game with some. */
   const firstTime = $derived(
@@ -106,6 +124,23 @@
     if (firstTime) await attempt(api.closeFirstHighlights);
     await refresh();
     later.highlights = wait;
+  }
+
+  // Both are put away first: on a full drive, noting it down can fail.
+  async function putOffRoom() {
+    later.room = true;
+    deciding = false;
+    if (!snap?.settings.room_asked) await attempt(api.putOffRoom);
+  }
+  async function closeDriveWarning() {
+    later.drive = true;
+    await attempt(api.closeDriveWarning);
+  }
+  function showLargest() {
+    largest = true;
+    sought = "";
+    only = undefined;
+    show("all");
   }
 
   function show(next: typeof view) {
@@ -256,6 +291,7 @@
           action: !open ? { name: "Watch", run: () => watch(r.id) } : undefined,
         });
       }),
+      listen<string>("session", ({ payload: note }) => say({ text: "Session started", note })),
       listen<number>("shrinking", ({ payload: done }) => {
         if (copy) copy.done = done;
       }),
@@ -358,6 +394,20 @@
           </button>
         </div>
       {/if}
+      {#if crowded}
+        <div class="notice settle" role="status">
+          <strong>You're over your storage limit.</strong>
+          {crowded.over} openclip keeps everything until you decide, and that can fill your drive.
+          <button class="button" onclick={() => (deciding = true)}>Make room</button>
+        </div>
+      {/if}
+      {#if filling}
+        <div class="notice settle" role="status">
+          <strong>{filling.strong}</strong>
+          {filling.text}
+          <button class="button" onclick={showLargest}>Show the largest</button>
+        </div>
+      {/if}
       {#each warnings(snap) as { strong, text, screen, lighter } (strong)}
         <div class="notice settle" role="status">
           <strong>{strong}</strong>
@@ -423,6 +473,16 @@
               </p>
             {/if}
             {#if shelved.length}
+              <button
+                class="button quiet sort"
+                title={largest ? "Show the newest first" : "Show the largest first"}
+                onclick={() => {
+                  largest = !largest;
+                  toTop();
+                }}
+              >
+                {largest ? "Largest first" : "Newest first"}
+              </button>
               <Search label="Search recordings" bind:value={sought} bind:field={searchField} oninput={toTop} />
             {/if}
           </header>
@@ -452,6 +512,7 @@
                 {#each day.items as recording (recording.id)}
                   <Card
                     {recording}
+                    sized={largest}
                     thumbnailsUrl={snap.thumbnails_url}
                     order={order.get(recording.id) ?? (room > PAGE ? 0 : 12)}
                     onopen={() => watch(recording.id)}
@@ -577,6 +638,27 @@
       }}
       onanswered={() => closeAfterGame(false)}
       onlater={() => closeAfterGame(true)}
+    />
+  {:else if crowded && (deciding || (!snap.settings.room_asked && !later.room && !playing))}
+    <RoomQuestion
+      {...crowded}
+      storage={snap.room.storage.count > 0}
+      highlights={snap.room.highlights.count > 0}
+      {attempt}
+      onlater={putOffRoom}
+      onlimit={() => {
+        show(snap?.room.storage.count ? "settings" : "games");
+        putOffRoom();
+      }}
+    />
+  {:else if filling && snap.drive_warning && !later.drive && !playing}
+    <DriveWarning
+      {...filling}
+      onread={closeDriveWarning}
+      onlargest={() => {
+        showLargest();
+        closeDriveWarning();
+      }}
     />
   {/if}
 {/if}
@@ -708,6 +790,16 @@
     align-items: baseline;
     gap: 16px;
     margin-bottom: 32px;
+  }
+  .sort {
+    align-self: center;
+    min-height: 36px;
+    margin-left: auto;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .sort + :global(input) {
+    margin-left: 0;
   }
   .games {
     display: flex;

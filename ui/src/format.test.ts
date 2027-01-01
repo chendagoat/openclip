@@ -1,5 +1,11 @@
 import { expect, test } from "vitest";
-import { byDay, clock, displayTitle, duration, hotkey, hotkeyCaps, parseTime, size, timecode } from "./format";
+import { byDay, clock, displayTitle, duration, hotkey, hotkeyCaps, largestFirst, parseTime, size, timecode } from "./format";
+
+test("the largest first, and the newest of the same size", () => {
+  const all = [1, 3, 3, 2].map((size_bytes, id) => ({ id, size_bytes }));
+  expect(largestFirst(all).map((r) => r.id)).toEqual([1, 2, 3, 0]);
+  expect(all[0].id).toBe(0); // the list itself stays as it is
+});
 
 test("durations", () => {
   expect(duration(0)).toBe("0:00");

@@ -37,7 +37,7 @@ you never left the game.
 - **Trim** off the running around. Drag the two handles, mute your microphone if you need to, and save just the good part. The picture stays just as sharp.
 - **Show your friends.** One button makes a version that fits Discord's 20 MB, or 10 MB if you like, and you paste it straight into the chat. Another copies the file as it is.
 - **Updates itself.** When there's a new version, one button downloads it, installs it and opens openclip again. Nothing is installed until you press it.
-- **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones. Highlights have a limit of their own, so they never push out your clips. What you star stays.
+- **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones, once you've said they may. openclip also tells you before your drive is full. Highlights have a limit of their own, so they never push out your clips. What you star stays.
 
 | Keep just the good part | See what a setting does before you need it |
 |---|---|
