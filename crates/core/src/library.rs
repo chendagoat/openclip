@@ -261,24 +261,9 @@ impl Library {
         self.save()
     }
 
-    /// What to delete to get the highlights under `limit`, or everything else: oldest first, never
-    /// a favorite, and never the newest, so a save can't delete what it just made. Highlights that
-    /// nobody has said they want go before the others.
+    /// What [`cleanup_plan`] says about this library.
     pub fn cleanup_plan(&self, limit: u64, highlights: bool) -> Vec<u64> {
-        let mut list = self.list();
-        list.retain(|r| r.is_highlight() == highlights);
-        let mut total: u64 = list.iter().map(|r| r.size_bytes).sum();
-        let mut plan = Vec::new();
-        let mut order: Vec<_> = list.iter().skip(1).rev().filter(|r| !r.favorite).collect();
-        order.sort_by_key(|r| !r.undecided);
-        for r in order {
-            if total <= limit {
-                break;
-            }
-            total -= r.size_bytes;
-            plan.push(r.id);
-        }
-        plan
+        cleanup_plan(&self.list(), limit, highlights).iter().map(|r| r.id).collect()
     }
 
     /// Applies [`Self::cleanup_plan`] and returns what was deleted. That is nothing while
@@ -422,6 +407,24 @@ fn read_name(path: &Path) -> Option<(Kind, &str)> {
         _ => b == like,
     });
     (is_time && (after.is_empty() || after.starts_with(' '))).then_some((kind, after))
+}
+
+/// What to delete from `list`, which is newest first, to get the highlights under `limit`, or
+/// everything else: oldest first, never a favorite, and never the newest, so a save can't delete what
+/// it just made. Highlights that nobody has said they want go before the others.
+pub fn cleanup_plan(list: &[Recording], limit: u64, highlights: bool) -> Vec<&Recording> {
+    let of_kind: Vec<_> = list.iter().filter(|r| r.is_highlight() == highlights).collect();
+    let mut total: u64 = of_kind.iter().map(|r| r.size_bytes).sum();
+    let mut order: Vec<_> = of_kind.into_iter().skip(1).rev().filter(|r| !r.favorite).collect();
+    order.sort_by_key(|r| !r.undecided);
+    order.retain(|r| {
+        let goes = total > limit;
+        if goes {
+            total -= r.size_bytes;
+        }
+        goes
+    });
+    order
 }
 
 #[cfg(test)]

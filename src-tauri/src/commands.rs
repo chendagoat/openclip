@@ -84,6 +84,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
     let (mut recordings, mut undecided) = (Vec::new(), Amount::default());
     let (mut total_bytes, mut highlight_bytes) = (0, 0);
     let all = c.recordings();
+    let room = c.asks_for_room_in(&all);
     let mut elsewhere = all.clone();
     keep_outside(&mut elsewhere, &c.recordings_dir());
     for recording in all {
@@ -110,7 +111,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         undecided,
         library_damaged: c.library_damaged(),
         searching: c.is_searching(),
-        room: c.asks_for_room(),
+        room,
         drive_low: c.drive_low(),
         drive_warning: c.warns_of_drive(),
         games: state.games.connections(),

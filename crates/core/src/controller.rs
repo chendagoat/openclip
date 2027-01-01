@@ -956,25 +956,38 @@ impl Controller {
 
     /// What a limit would delete right away: how many, and their size.
     pub fn would_delete(&self, limit_gb: u32, highlights: bool) -> (usize, u64) {
-        let Some(limit) = settings::bytes(limit_gb) else { return (0, 0) };
-        let library = lock(&self.library);
-        let plan = library.cleanup_plan(limit, highlights);
-        (plan.len(), plan.iter().filter_map(|&id| library.get(id).ok()).map(|r| r.size_bytes).sum())
+        let Deletes { count, bytes } = deletes(&self.recordings(), limit_gb, highlights);
+        (count, bytes)
     }
 
     /// What the limits would delete right now if the player said yes. Nothing while another question
     /// comes first: whether the stars and the limits are right.
     pub fn asks_for_room(&self) -> RoomAsked {
+        let s = self.settings();
+        let may = |allowed, limit_gb| allowed || limit_gb == 0;
+        if may(s.storage_limit_deletes, s.storage_limit_gb)
+            && may(s.highlight_limit_deletes, s.highlight_limit_gb)
+        {
+            return RoomAsked::default(); // nothing to ask, whatever there is
+        }
+        self.asks_for_room_in(&self.recordings())
+    }
+
+    /// The same for who has the list of [`Self::recordings`] already. Making it takes a while.
+    pub fn asks_for_room_in(&self, list: &[Recording]) -> RoomAsked {
         let settings = self.settings();
         if settings.limits_lost || self.is_searching() || self.library_damaged() {
             return RoomAsked::default();
         }
         let ask = |may: bool, limit_gb, highlights| {
-            let (count, bytes) = if may { (0, 0) } else { self.would_delete(limit_gb, highlights) };
-            Deletes { count, bytes }
+            if may {
+                Deletes::default()
+            } else {
+                deletes(list, limit_gb, highlights)
+            }
         };
         // Those that nobody has decided about would go first, and that is a question of its own.
-        let undecided = self.recordings().iter().any(|r| r.undecided);
+        let undecided = list.iter().any(|r| r.undecided);
         let highlights = settings.highlight_limit_deletes || undecided;
         RoomAsked {
             storage: ask(settings.storage_limit_deletes, settings.storage_limit_gb, false),
@@ -1530,6 +1543,12 @@ impl Controller {
             }
         }
     }
+}
+
+fn deletes(list: &[Recording], limit_gb: u32, highlights: bool) -> Deletes {
+    let Some(limit) = settings::bytes(limit_gb) else { return Deletes::default() };
+    let plan = library::cleanup_plan(list, limit, highlights);
+    Deletes { count: plan.len(), bytes: plan.iter().map(|r| r.size_bytes).sum() }
 }
 
 /// Drops the recordings that are in `folder` from a list.
