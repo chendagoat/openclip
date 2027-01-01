@@ -867,6 +867,17 @@ impl Controller {
         lock(&self.library).keep_undecided()
     }
 
+    /// Whether the library was damaged and the player hasn't said yet that it may go on. Until then
+    /// no storage limit deletes anything, because favorites may have lost their star.
+    pub fn library_damaged(&self) -> bool {
+        lock(&self.library).is_damaged()
+    }
+
+    /// The player has read that. The limits apply again from the next recording on.
+    pub fn accept_library(&self) -> Result<()> {
+        lock(&self.library).accept()
+    }
+
     /// Deletes all of them that can be, and returns what was in the way of the others.
     pub fn delete_undecided(&self) -> Result<()> {
         self.undecided().iter().map(|r| self.delete(r.id)).fold(Ok(()), Result::and)
@@ -1269,7 +1280,7 @@ impl Controller {
         let library = lock(&self.library);
         for path in files_in(&self.data_dir.join("thumbnails")) {
             let id = path.file_stem().and_then(|s| s.to_str()?.parse().ok());
-            if !id.is_some_and(|id| library.knows(id)) {
+            if library.is_damaged() || !id.is_some_and(|id| library.knows(id)) {
                 let _ = fs::remove_file(path);
             }
         }
@@ -2348,6 +2359,88 @@ mod tests {
         c.change_settings(changes(r#"{"highlight_limit_gb":1}"#)).unwrap();
         assert_eq!(c.recordings().iter().filter(|r| r.is_highlight()).count(), 1);
         assert_eq!(c.recordings().len(), 2);
+    }
+
+    /// Three real clips, the oldest of them a favorite called "Ace", and a library that `damage`
+    /// has been at.
+    fn damaged(damage: impl Fn(&str) -> String) -> (TempDir, PathBuf) {
+        let (dir, c, _) = filming();
+        c.start().unwrap();
+        let first = c.save_clip().unwrap();
+        c.save_clip().unwrap();
+        c.save_clip().unwrap();
+        c.rename(first.id, "Ace").unwrap();
+        c.set_favorite(first.id, true).unwrap();
+        drop(c);
+        let file = dir.path().join("data/library.json");
+        fs::write(&file, damage(&fs::read_to_string(&file).unwrap())).unwrap();
+        (dir, first.path)
+    }
+
+    fn reopen(dir: &TempDir) -> Controller {
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        c.set_recorder(Box::new(Fake::default()));
+        c
+    }
+
+    /// Far over both limits.
+    fn overflow(c: &Controller) {
+        lock(&c.library).pretend_size(60_000_000_000);
+        c.enforce_limit();
+    }
+
+    #[test]
+    fn a_damaged_library_deletes_no_favorites() {
+        let (dir, favorite) = damaged(|_| "{not json".into());
+        let c = reopen(&dir);
+        assert_eq!(c.recordings().len(), 3);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+    }
+
+    #[test]
+    fn a_damaged_library_waits_for_the_player_also_after_a_restart() {
+        let (dir, _) = damaged(|_| "{not json".into());
+        for _ in 0..2 {
+            let c = reopen(&dir);
+            assert!(c.library_damaged());
+            overflow(&c);
+            assert_eq!(c.recordings().len(), 3);
+        }
+        let c = reopen(&dir);
+        c.accept_library().unwrap();
+        assert!(!c.library_damaged());
+        overflow(&c);
+        assert_eq!(c.recordings().len(), 1, "the limit works again");
+        assert!(!reopen(&dir).library_damaged(), "asked only once");
+    }
+
+    #[test]
+    fn a_favorite_stays_one_when_the_library_is_damaged() {
+        let (dir, favorite) = damaged(|text| text[..text.len() - 5].into());
+        let c = reopen(&dir);
+        c.accept_library().unwrap();
+        overflow(&c);
+        let mut kept = c.recordings();
+        kept.retain(|r| r.favorite);
+        assert_eq!((kept.len(), kept[0].title.as_str()), (1, "Ace"));
+        assert_eq!(kept[0].path, favorite);
+        assert!(favorite.is_file());
+        assert_eq!(c.recordings().len(), 2, "the newest and the favorite");
+    }
+
+    #[test]
+    fn a_length_that_was_lost_is_measured_again() {
+        let (dir, _) = damaged(|text| text.replace("duration_ms", "duration?ms"));
+        let c = reopen(&dir);
+        assert!(c.recordings().iter().all(|r| r.duration_ms > 29_000));
+        assert_eq!(c.recordings().iter().filter(|r| r.favorite).count(), 1);
+    }
+
+    #[test]
+    fn a_new_install_has_nothing_to_ask() {
+        let (_dir, c, _) = controller();
+        assert!(!c.library_damaged());
     }
 
     #[test]

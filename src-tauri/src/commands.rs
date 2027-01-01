@@ -47,6 +47,8 @@ pub struct Snapshot {
     /// The same for the highlights' own limit, with those that wait for an answer.
     highlight_bytes: u64,
     undecided: Amount,
+    /// Favorites may have lost their star, and nothing is deleted until the player has read that.
+    library_damaged: bool,
     /// The games that openclip knows and that run on this system.
     games: Vec<Connection>,
     media_url: String,
@@ -99,6 +101,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         total_bytes,
         highlight_bytes,
         undecided,
+        library_damaged: c.library_damaged(),
         games: state.games.connections(),
         recordings,
         media_url: state.media.url().to_owned(),
@@ -172,6 +175,12 @@ pub fn close_game_notice(app: AppHandle) -> Reply<()> {
 #[tauri::command(async)]
 pub fn close_first_highlights(app: AppHandle) -> Reply<()> {
     edit(&app, |s| s.controller.set_cs2_shown())
+}
+
+/// The player has read that the library was damaged.
+#[tauri::command(async)]
+pub fn accept_library(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.accept_library())
 }
 
 #[tauri::command(async)]

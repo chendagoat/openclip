@@ -121,6 +121,8 @@ export interface Snapshot {
   highlight_bytes: number;
   /** Highlights from Deathmatch that wait for an answer. */
   undecided: Amount;
+  /** Favorites may have lost their star, and nothing is deleted until the player has read that. */
+  library_damaged: boolean;
   /** The games that openclip knows and that run on this system. */
   games: Connection[];
   /** Whether openclip can show itself on Discord. */
@@ -177,6 +179,8 @@ export const api = {
   openGeode: () => invoke("open_geode"),
   closeGameNotice: () => invoke("close_game_notice"),
   closeFirstHighlights: () => invoke("close_first_highlights"),
+  /** Lets the storage limits delete again after the library was damaged. */
+  acceptLibrary: () => invoke("accept_library"),
   keepUndecided: () => invoke("keep_undecided"),
   deleteUndecided: () => invoke("delete_undecided"),
   /** What a storage limit would delete right away. */

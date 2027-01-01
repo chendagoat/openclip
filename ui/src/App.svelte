@@ -348,6 +348,16 @@
           {#if snap.status.retrying}openclip goes on trying to turn the recorder back on.{/if}
         </div>
       {/if}
+      {#if snap.library_damaged}
+        <div class="notice settle" role="status">
+          <strong>The list of your recordings was damaged.</strong>
+          Your videos are still here, but some may have lost their name or their star. Star your favorites
+          again before you continue. Until then, openclip deletes nothing to make room.
+          <button class="button" onclick={() => attempt(api.acceptLibrary)}>
+            My favorites have their star, continue
+          </button>
+        </div>
+      {/if}
       {#each warnings(snap) as { strong, text, screen, lighter } (strong)}
         <div class="notice settle" role="status">
           <strong>{strong}</strong>

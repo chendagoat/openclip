@@ -100,6 +100,7 @@ pub fn run() {
             commands::open_geode,
             commands::close_game_notice,
             commands::close_first_highlights,
+            commands::accept_library,
             commands::keep_undecided,
             commands::delete_undecided,
             commands::would_delete,

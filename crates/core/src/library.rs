@@ -1,6 +1,6 @@
 use crate::{store, Error, Result};
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -46,6 +46,56 @@ impl Recording {
 struct Index {
     next_id: u64,
     recordings: Vec<Recording>,
+    /// The file was damaged, so favorites may be missing their star. Until the player has heard of
+    /// that, no limit deletes anything.
+    #[serde(default)]
+    damaged: bool,
+}
+
+impl Index {
+    /// What can be read of a damaged file. Goes by the names of the fields, so a part that is
+    /// missing or odd costs only itself. Inside a title, the quotes around such a name are escaped.
+    fn recovered(text: &str) -> Self {
+        let mut recordings: Vec<Recording> = Vec::new();
+        for fields in text.split("\"path\":").skip(1) {
+            let Some(path) = first_value::<PathBuf>(fields) else { continue };
+            if recordings.iter().any(|r| r.path == path) {
+                continue;
+            }
+            let file = fs::metadata(&path).ok();
+            let made = file.as_ref().and_then(|f| f.modified().ok()).map(DateTime::from);
+            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            recordings.push(Recording {
+                // Numbers start over, and the thumbnails with them.
+                id: recordings.len() as u64 + 1,
+                title: field(fields, "title").unwrap_or(name),
+                kind: field(fields, "kind").or_else(|| kind_of(&path)).unwrap_or(Kind::Clip),
+                created_at: field(fields, "created_at").or(made).unwrap_or_else(Utc::now),
+                duration_ms: field(fields, "duration_ms").unwrap_or(0),
+                size_bytes: file
+                    .map(|f| f.len())
+                    .or_else(|| field(fields, "size_bytes"))
+                    .unwrap_or(0),
+                favorite: field(fields, "favorite").unwrap_or(false),
+                game: field(fields, "game"),
+                undecided: field(fields, "undecided").unwrap_or(false),
+                path,
+            });
+        }
+        log::warn!("recovered {} recordings from the damaged library", recordings.len());
+        Self { next_id: 0, recordings, damaged: true }
+    }
+}
+
+fn field<T: DeserializeOwned>(fields: &str, name: &str) -> Option<T> {
+    first_value(fields.split_once(&format!("\"{name}\":"))?.1)
+}
+
+/// The JSON value that `text` begins with. One that goes up to the very end may have been cut off.
+fn first_value<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let mut values = serde_json::Deserializer::from_str(text).into_iter();
+    let value = values.next()?.ok()?;
+    (values.byte_offset() < text.len()).then_some(value)
 }
 
 /// The list of recordings, saved after every change.
@@ -57,10 +107,33 @@ pub struct Library {
 
 impl Library {
     pub fn open(file: &Path) -> Result<Self> {
-        let mut index: Index = store::load(file)?;
+        let mut index = store::load_or_recover(file, Index::recovered)?;
         let after_last = index.recordings.iter().map(|r| r.id + 1).max().unwrap_or(1);
         index.next_id = index.next_id.max(after_last);
-        Ok(Self { file: file.to_owned(), index })
+        let library = Self { file: file.to_owned(), index };
+        if library.is_damaged() {
+            // If this fails, the next start finds the file that was set aside.
+            if let Err(e) = library.save() {
+                log::warn!("could not save the recovered library: {e}");
+            }
+        }
+        Ok(library)
+    }
+
+    /// Whether stars may be missing because the file was damaged, and the player hasn't said yet
+    /// that it may go on. Until then [`Self::enforce_limit`] deletes nothing.
+    pub fn is_damaged(&self) -> bool {
+        self.index.damaged
+    }
+
+    /// The player knows that stars may be missing, so limits apply again.
+    pub fn accept(&mut self) -> Result<()> {
+        let before = std::mem::replace(&mut self.index.damaged, false);
+        let saved = self.save();
+        if saved.is_err() {
+            self.index.damaged = before;
+        }
+        saved
     }
 
     /// Recordings whose file is there, newest first. Missing files (an unplugged drive, say) keep
@@ -209,8 +282,12 @@ impl Library {
         plan
     }
 
-    /// Applies [`Self::cleanup_plan`] and returns what was deleted.
+    /// Applies [`Self::cleanup_plan`] and returns what was deleted. That is nothing while
+    /// [`Self::is_damaged`].
     pub fn enforce_limit(&mut self, limit: u64, highlights: bool) -> Vec<u64> {
+        if self.is_damaged() {
+            return Vec::new();
+        }
         let mut plan = self.cleanup_plan(limit, highlights);
         plan.retain(|&id| match self.delete(id) {
             Ok(()) => true,
@@ -230,8 +307,14 @@ impl Library {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             entries => entries?,
         };
-        let listed: HashSet<PathBuf> =
-            self.index.recordings.iter().map(|r| r.path.clone()).collect();
+        // One without a length was listed, but that was lost with a damaged library.
+        let listed: HashSet<PathBuf> = self
+            .index
+            .recordings
+            .iter()
+            .filter(|r| r.duration_ms > 0)
+            .map(|r| r.path.clone())
+            .collect();
         let mut strays = Vec::new();
         for path in entries.filter_map(|e| Some(e.ok()?.path())) {
             if kind_of(&path).is_none() || listed.contains(&path) {
@@ -252,7 +335,11 @@ impl Library {
     /// Lists a file from [`Self::strays`], unless something else has in the meantime.
     pub fn adopt(&mut self, path: &Path, duration_ms: u64) -> Result<()> {
         let Some(kind) = kind_of(path) else { return Ok(()) };
-        if self.index.recordings.iter().any(|r| r.path == path) {
+        if let Some(known) = self.index.recordings.iter_mut().find(|r| r.path == path) {
+            if known.duration_ms == 0 && duration_ms > 0 {
+                known.duration_ms = duration_ms;
+                self.save()?;
+            }
             return Ok(());
         }
         let made = fs::metadata(path)?.modified()?;
@@ -545,6 +632,80 @@ mod tests {
         let lib = Library::open(&dir.path().join("library.json")).unwrap();
         assert_eq!(lib.cleanup_plan(300, true), [wanted]);
         assert!(lib.list().iter().all(|r| !r.undecided));
+    }
+
+    /// Three clips called "Title 0" to "Title 2", of which the first two are favorites, and the
+    /// library's text.
+    fn three() -> (TempDir, PathBuf, String) {
+        let (dir, mut lib) = library();
+        for n in 0..3 {
+            let id = add(&dir, &mut lib, &format!("Clip 2026-12-31 19-07-0{n}.mp4"), 10);
+            lib.rename(id, &format!("Title {n}")).unwrap();
+            lib.set_favorite(id, n < 2).unwrap();
+        }
+        let file = dir.path().join("library.json");
+        let text = fs::read_to_string(&file).unwrap();
+        (dir, file, text)
+    }
+
+    fn stars(lib: &Library) -> Vec<(String, bool)> {
+        let mut list: Vec<_> = lib.list().into_iter().map(|r| (r.title, r.favorite)).collect();
+        list.sort();
+        list
+    }
+
+    fn expected(stars: &[(&str, bool)]) -> Vec<(String, bool)> {
+        stars.iter().map(|&(title, star)| (title.to_owned(), star)).collect()
+    }
+
+    #[test]
+    fn recovers_what_can_be_read_of_a_damaged_library() {
+        let all = expected(&[("Title 0", true), ("Title 1", true), ("Title 2", false)]);
+        let (_dir, file, text) = three();
+        let second = text.find("Title 1").unwrap();
+        for (damaged, left) in [
+            (text[..text.len() - 3].to_owned(), &all[..]),
+            (format!("{text}}}"), &all[..]),
+            (text.replace("next_id", "next?id"), &all[..]),
+            (text.replace("\"clip\"", "\"from the future\""), &all[..]),
+            (text.replacen("\"size_bytes\": 10", "\"size_bytes\": x", 1), &all[..]),
+            (text[..second].to_owned(), &all[..1]),
+            (format!("{}{}", &text[..second], "\0".repeat(400)), &all[..1]),
+            (String::new(), &[]),
+        ] {
+            fs::write(&file, &damaged).unwrap();
+            let lib = Library::open(&file).unwrap();
+            assert!(lib.is_damaged(), "{damaged}");
+            let mut found = stars(&lib);
+            found.retain(|(title, _)| title.starts_with("Title"));
+            assert_eq!(found, left, "{damaged}");
+            let ids: HashSet<_> = lib.list().iter().map(|r| r.id).collect();
+            assert_eq!(ids.len(), lib.list().len());
+        }
+    }
+
+    #[test]
+    fn recovers_a_library_that_is_no_longer_text() {
+        let (_dir, file, text) = three();
+        let mut bytes = text.into_bytes();
+        let at = bytes.windows(7).position(|w| w == b"Title 2").unwrap();
+        bytes[at] = 0xff;
+        fs::write(&file, &bytes).unwrap();
+        let lib = Library::open(&file).unwrap();
+        let found = stars(&lib);
+        assert_eq!(found[..2], expected(&[("Title 0", true), ("Title 1", true)]));
+        assert_eq!(found.len(), 3);
+        assert_eq!(fs::read(file.with_extension("json.corrupt")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_crash_right_after_setting_the_library_aside_loses_nothing() {
+        let (_dir, file, text) = three();
+        fs::write(file.with_extension("json.corrupt"), &text[..text.len() - 3]).unwrap();
+        fs::remove_file(&file).unwrap();
+        let lib = Library::open(&file).unwrap();
+        assert!(lib.is_damaged());
+        assert_eq!(stars(&lib).iter().filter(|(_, star)| *star).count(), 2);
     }
 
     #[test]
