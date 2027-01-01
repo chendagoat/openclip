@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
 
 permissions:
@@ -146,12 +145,13 @@ jobs:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
 
-  # Pushing a tag such as v0.2.0 prepares a release with every installer. It stays a draft until
-  # someone publishes it on GitHub, and only then does openclip tell people about it.
+  # When main gets a version in Cargo.toml that isn't out yet, this prepares its release with every
+  # installer. It stays a draft until someone publishes it on GitHub, and only then does openclip
+  # tell people about it.
   release:
     # The Mac app joins once its own tests pass. Windows and Linux don't wait for a fix there.
     if: >-
-      always() && startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success' &&
+      always() && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
       needs.windows.result == 'success' && needs.linux-packages.result == 'success'
     needs: [linux, windows, linux-packages, macos]
     runs-on: ubuntu-24.04
@@ -159,8 +159,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Check that the tag matches the version in Cargo.toml
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - uses: actions/download-artifact@v4
         with: { path: installers, merge-multiple: true, pattern: 'openclip-[sl]*' }
       - uses: actions/download-artifact@v4
@@ -176,4 +174,11 @@ jobs:
             mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg
             mv openclip_*_x86_64.dmg openclip-mac-intel.dmg
           fi
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes installers/*
+      - name: Draft the release, unless this version is out already
+        run: |
+          tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          case $(gh release view "$tag" --json isDraft --jq .isDraft || true) in
+            false) echo "$tag is out. Raise the version in Cargo.toml for a new one."; exit 0 ;;
+            true) gh release delete "$tag" --yes ;;
+          esac
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "openclip ${tag#v}" --generate-notes installers/*
