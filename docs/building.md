@@ -55,7 +55,7 @@ where the installer is. For a new version, change `version` in the top `Cargo.to
 
 ```sh
 scripts/build-linux.sh   # on Ubuntu 24.04
-scripts/build-mac.sh     # on a Mac
+scripts/build-mac.sh     # on a Mac, for its own kind; add arm64 or x86_64 for the other
 ```
 
 Each says what to install first if something is missing, and prints where the result is.
