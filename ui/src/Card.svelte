@@ -40,6 +40,11 @@
   const title = $derived(displayTitle(recording.title, created));
 </script>
 
+<script module lang="ts">
+  // Without days beside the list, the time alone says little.
+  const day = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
+</script>
+
 <!-- Everything in the menu can be reached in other ways too. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <article
@@ -74,7 +79,7 @@
       </span>
     </span>
     <span class="title" {title}>{title}</span>
-    <span class="meta mono muted">{clock(created)} / {(!sized && recording.game) || size(recording.size_bytes)}</span>
+    <span class="meta mono muted">{sized ? day.format(created) : clock(created)} / {(!sized && recording.game) || size(recording.size_bytes)}</span>
   </button>
   {#if renaming}
     <input
