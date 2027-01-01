@@ -1733,6 +1733,7 @@ mod tests {
         let ace = c.recording(first.id).unwrap();
         assert!(ace.path.starts_with(&new) && ace.path.is_file());
         assert_eq!((ace.title.as_str(), ace.favorite), ("Ace", true));
+        assert!(!c.library_damaged() && !c.settings().limits_lost, "nothing was lost");
         assert_eq!(fs::read_dir(&old).unwrap().count(), 1); // what isn't openclip's stays
 
         // New recordings go there, and moving again has nothing to do.
