@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "openclip"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "env_logger",
@@ -2891,6 +2891,7 @@ dependencies = [
  "openclip-engine",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -2900,12 +2901,13 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "ureq",
+ "windows-sys 0.61.2",
  "winreg",
 ]
 
 [[package]]
 name = "openclip-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "fs4",
@@ -2918,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "openclip-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "display-info",

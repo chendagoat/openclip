@@ -157,8 +157,13 @@
     margin: 8px 0 16px;
     font-size: 13px;
   }
+  /* A long hotkey gets a line of its own. */
   .button {
+    flex-wrap: wrap;
+    gap: 6px 8px;
     width: 100%;
+    height: auto;
+    padding-block: 8px;
     justify-content: space-between;
   }
   .save {

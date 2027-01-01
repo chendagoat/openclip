@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clampEnd, clampStart, inside, snap, soundNote } from "./trim";
+import { clampEnd, clampStart, inside, snap, soundNote, typed } from "./trim";
 
 test("handles are pulled onto what is near", () => {
   expect(snap(1040, [0, 1000, 1100], 50)).toBe(1000);
@@ -31,4 +31,15 @@ test("says what becomes of the sound", () => {
   expect(note(0, 0.5)).toBe("no game sound");
   expect(note(0, 1, false)).toBe("no sound");
   expect(note(0.5, 1, false)).toBe("quieter");
+});
+
+test("typing a time past the other end moves the whole cut", () => {
+  const total = 60_000;
+  expect(typed("start", 5_000, 0, 10_000, total)).toEqual([5_000, 10_000]);
+  expect(typed("start", 40_000, 0, 10_000, total)).toEqual([40_000, 50_000]);
+  expect(typed("start", 55_000, 0, 10_000, total)).toEqual([55_000, 60_000]);
+  expect(typed("start", 99_000, 0, 10_000, total)).toEqual([59_500, 60_000]);
+  expect(typed("end", 20_000, 0, 10_000, total)).toEqual([0, 20_000]);
+  expect(typed("end", 20_000, 40_000, 50_000, total)).toEqual([10_000, 20_000]);
+  expect(typed("end", 0, 40_000, 50_000, total)).toEqual([0, 500]);
 });

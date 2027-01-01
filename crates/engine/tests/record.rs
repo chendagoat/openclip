@@ -96,8 +96,10 @@ fn records_clips_and_sessions() {
     assert!(matches!(rec.save_clip(), Err(Error::NotRunning)));
     assert!(matches!(rec.start_session(), Err(Error::NotRunning)));
 
+    let likely = rec.likely_encoder();
+    assert!(likely.is_some());
     rec.start().unwrap();
-    println!("encoder: {:?}", rec.encoder());
+    println!("encoder: {:?}, expected {likely:?}", rec.encoder());
     rec.start_session().unwrap();
     assert!(matches!(rec.start_session(), Err(Error::SessionRunning)));
     sleep(Duration::from_secs(9));

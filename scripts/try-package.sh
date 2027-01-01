@@ -38,7 +38,12 @@ for thread in report["threads"]:
 }
 
 ok() { echo "ok: $1"; }
-fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; crash; kill -- "-$pid" 2>/dev/null || true; exit 1; }
+# GitHub shows this next to the failed step, also to people who can't open the log.
+announce() {
+  { echo "FAILED: $1"; grep openclip "$log" | tail -n 25; echo '-- the end of the log:'; tail -n 15 "$log"; } | LC_ALL=C sed 's/%/%25/g' | LC_ALL=C awk '{ printf "%s%%0A", $0 }' | LC_ALL=C sed 's/^/::error::/'
+  echo
+}
+fail() { echo "FAILED: $1"; echo '-- log:'; cat "$log"; announce "$1" || true; crash; kill -- "-$pid" 2>/dev/null || true; exit 1; }
 # In a group of its own, because an AppImage is a program that starts another.
 set -m
 start() { "$openclip" >"$log" 2>&1 & pid=$!; }
@@ -51,7 +56,7 @@ export RUST_LOG=info
 
 rm -rf "$data"
 mkdir -p "$data"
-settings() { echo "{\"recordings_dir\":\"$clips\",\"capture\":\"screen\",\"toured\":true,\"started\":$1}" >"$data/settings.json"; }
+settings() { echo "{\"recordings_dir\":\"$clips\",\"capture\":\"screen\",\"toured\":true,\"started\":$1${2:-}}" >"$data/settings.json"; }
 
 settings false
 start
@@ -105,3 +110,68 @@ if [ "${brightest:-0}" -le 100 ] && [ "$(uname)" = Darwin ]; then
 fi
 [ "${brightest:-0}" -gt 100 ] || fail "the clip shows a picture (brightest pixel each second: $seconds)"
 ok "the clip shows a picture (brightest pixel each second: $seconds)"
+
+# Games that only look installed, and report the way the real ones do. Nobody has turned the recorder
+# on, so it has to go on by itself. CS2 doesn't run on a Mac.
+if [ "$(uname)" = Darwin ]; then
+  steam="$HOME/Library/Application Support/Steam"
+  geode="$steam/steamapps/common/Geometry Dash/Geometry Dash.app/Contents/geode"
+  expected=1
+else
+  steam="$HOME/.local/share/Steam"
+  geode="$steam/steamapps/common/Geometry Dash/geode"
+  expected=2
+fi
+cfg="$steam/steamapps/common/CS/game/csgo/cfg"
+mkdir -p "$cfg" "$geode"
+echo '"AppState" { "installdir" "CS" "LastPlayed" "1767200000" }' >"$steam/steamapps/appmanifest_730.acf"
+echo '"AppState" { "installdir" "Geometry Dash" "LastPlayed" "1767200000" }' >"$steam/steamapps/appmanifest_322170.acf"
+rm -rf "$clips" "$data"
+mkdir -p "$data"
+settings false ',"buffer_seconds":15,"cs2_told":true,"cs2_shown":true,"geometry_dash_highlights":true'
+start
+address="$geode/config/chendagoat.openclip/address.txt"
+for _ in $(seq 30); do
+  if [ -f "$geode/mods/chendagoat.openclip.geode" ]; then break; fi
+  sleep 1
+done
+[ -s "$geode/mods/chendagoat.openclip.geode" ] || fail "openclip's part of Geometry Dash is in its place"
+read -r port token <"$address"
+say() { curl -fsS -m 5 -o /dev/null -d "$2" "http://127.0.0.1:$port$1" || fail "openclip takes reports at $1"; }
+dash() { say /geometry-dash "{\"token\":\"$token\",\"event\":\"$1\",\"level\":\"Stereo Madness\"}"; }
+cs2() { say / "{\"auth\":{\"token\":\"$token\"},\"provider\":{\"steamid\":\"1\"},\"map\":{\"name\":\"de_mirage\",\"phase\":\"live\",\"mode\":\"casual\"},\"player\":{\"steamid\":\"1\",\"match_stats\":{\"kills\":$1}}}"; }
+dash open
+if [ "$expected" = 2 ]; then
+  grep -q "$token" "$cfg/gamestate_integration_openclip.cfg" || fail 'CS2 was asked to report kills'
+  cs2 0
+fi
+for _ in $(seq 60); do
+  if grep -q 'recording with' "$log"; then break; fi
+  sleep 1
+done
+sleep 12
+dash complete
+if [ "$expected" = 2 ]; then
+  cs2 1
+fi
+highlights() { find "$clips" -name '*highlight [0-9].mp4' 2>/dev/null | wc -l | tr -d ' '; }
+# openclip waits 4 seconds for the moment to end, gives OBS 31 to save, and then cuts. A build server
+# without a graphics card can need most of that.
+began=$SECONDS
+for _ in $(seq 75); do
+  if [ "$(highlights)" = "$expected" ]; then break; fi
+  sleep 1
+done
+sleep 3
+[ "$(highlights)" = "$expected" ] || fail "every moment became a highlight ($(highlights) of $expected)"
+grep -q 'Completed Stereo Madness' "$data/library.json" || fail 'the highlight of a level has its name'
+[ "$expected" = 1 ] || grep -q '1 kill on Mirage' "$data/library.json" || fail 'the highlight of a kill has its name'
+ok 'the recorder turned on with the game, and saved its highlights'
+echo "::notice::The highlight took $((SECONDS - began)) s: $(grep -o 'OBS took .*' "$log" | tr '\n' ' ')"
+stop
+"$openclip" --forget-games
+if [ -e "$address" ] || [ -e "$geode/mods/chendagoat.openclip.geode" ] || [ -e "$cfg/gamestate_integration_openclip.cfg" ]; then
+  fail 'openclip can remove what it added to the games'
+fi
+ok 'openclip can remove what it added to the games'
+rm -rf "$steam"

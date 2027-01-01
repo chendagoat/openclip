@@ -1,15 +1,23 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { getContext, type Snippet } from "svelte";
+  import { fits } from "./find";
 
   interface Props {
     name: string;
     /** What it does, as it is set now. */
     effect: string;
+    /** What else someone may search for to find this. */
+    also?: string;
     children: Snippet;
   }
-  let { name, effect, children }: Props = $props();
+  let { name, effect, also = "", children }: Props = $props();
+  /** What the page is searched for, if it can be. */
+  const sought = getContext<(() => string) | undefined>("sought");
+  // Not by its effect, which changes with the setting: the row would vanish while it's used.
+  const shown = $derived(!sought || fits(`${name} ${also}`, sought()));
 </script>
 
+{#if shown}
 <div class="row">
   <p class="what">{name}</p>
   <div>
@@ -17,6 +25,7 @@
     {#key effect}<p class="effect muted">{effect}</p>{/key}
   </div>
 </div>
+{/if}
 
 <style>
   .row {

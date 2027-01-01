@@ -2,19 +2,26 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick } from "svelte";
   import { api, type Copied, type Cut, type Recording, type Snapshot } from "./api";
-  import { byDay, displayTitle, duration, size } from "./format";
+  import { byDay, displayTitle, duration, largestFirst, size } from "./format";
   import { find, gamesIn } from "./find";
-  import { discord, spoken, warnings } from "./effects";
+  import { offered } from "./games";
+  import { discord, driveWarning, lost, roomAsksItself, roomQuestion, type PutOff, spoken, warnings } from "./effects";
   import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
+  import CloudPage from "./CloudPage.svelte";
   import Confirm from "./Confirm.svelte";
+  import DriveWarning from "./DriveWarning.svelte";
   import GameNotice from "./GameNotice.svelte";
+  import GameOffer from "./GameOffer.svelte";
   import GamesPage from "./GamesPage.svelte";
   import Keys from "./Keys.svelte";
   import Menu, { type Item } from "./Menu.svelte";
   import Player from "./Player.svelte";
   import Recorder from "./Recorder.svelte";
+  import RoomQuestion from "./RoomQuestion.svelte";
+  import Search from "./Search.svelte";
   import SettingsPage from "./SettingsPage.svelte";
+  import UpdateButton from "./UpdateButton.svelte";
   import Tour from "./Tour.svelte";
 
   type Shelf = "all" | "clip" | "session" | "favorite";
@@ -29,8 +36,9 @@
     },
   ];
 
-  let snap = $state<Snapshot>();
-  let view = $state<Shelf | "games" | "settings">("all");
+  // Raw, so it is only ever replaced: following every field of thousands of recordings takes long.
+  let snap = $state.raw<Snapshot>();
+  let view = $state<Shelf | "games" | "cloud" | "settings">("all");
   let openId = $state<number>();
   let cuts = $state(0);
   let touring = $state(false);
@@ -45,12 +53,17 @@
   /** The right-click menu of a recording. */
   let menu = $state.raw<{ id: number; x: number; y: number }>();
   /** What the player put off until the window is next opened. */
-  let later = $state({ notice: false, highlights: false });
+  let later = $state({ notice: false, offer: false, highlights: false, drive: false });
+  let putOff = $state.raw<PutOff>({});
+  /** The player wants to answer now whether the limits may delete. */
+  let deciding = $state(false);
+  let largest = $state(false);
   let deleting = $state(false);
   let renamingId = $state<number>();
   let sought = $state("");
   let only = $state<string>();
   let searchField = $state<HTMLInputElement>();
+  let settingsField = $state<HTMLInputElement>();
   /** How many recordings are laid out. More follow as they come into reach. */
   const PAGE = 60;
   let room = $state(PAGE);
@@ -65,8 +78,13 @@
   const played = $derived(gamesIn(shelved));
   /** The chosen game, unless there is nothing of it on this shelf. */
   const game = $derived(played.length > 1 && played.some((g) => g.name === only) ? only : undefined);
-  const shown = $derived(find(game ? shelved.filter((r) => r.game === game) : shelved, sought));
-  const days = $derived(byDay(shown.slice(0, room)));
+  const found = $derived(find(game ? shelved.filter((r) => r.game === game) : shelved, sought));
+  const shown = $derived(largest ? largestFirst(found) : found);
+  const days = $derived(
+    largest && shown.length
+      ? [{ key: "largest", name: "Largest", date: "first", items: shown.slice(0, room) }]
+      : byDay(shown.slice(0, room)),
+  );
   const order = $derived(new Map(shown.slice(0, 13).map((r, i) => [r.id, i])));
   const open = $derived(recordings.find((r) => r.id === openId));
   const pointedAt = $derived(recordings.find((r) => r.id === menu?.id));
@@ -78,15 +96,27 @@
 
   // One thing at a time: the tour, the notice, and then the question.
   const calm = $derived(!!snap?.settings.toured && !touring && !open);
+  const gone = $derived(snap && lost(snap));
   const notice = $derived(!!snap?.settings.cs2_highlights && !snap.settings.cs2_told);
-  const playing = $derived(snap?.cs2.state === "connected");
+  const offer = $derived(snap && offered(snap));
+  const playing = $derived(snap?.games.some((g) => g.state === "connected"));
   $effect(() => {
     if (playing) later.highlights = false; // there is something new to ask about afterwards
+  });
+  const crowded = $derived(snap && roomQuestion(snap));
+  const filling = $derived(snap && driveWarning(snap));
+  $effect(() => {
+    if (crowded) return;
+    deciding = false;
+    putOff = {};
+  });
+  $effect(() => {
+    if (!snap?.drive_warning) later.drive = false; // it may fill up again
   });
   const highlights = $derived(recordings.filter((r) => r.highlight));
   /** The player is shown once what highlights are, after the first game with some. */
   const firstTime = $derived(
-    !!snap?.settings.cs2_highlights &&
+    !!snap?.games.some((g) => g.state !== "off") &&
       !snap.settings.cs2_shown &&
       highlights.length + snap.undecided.count > 0,
   );
@@ -97,6 +127,30 @@
     if (firstTime) await attempt(api.closeFirstHighlights);
     await refresh();
     later.highlights = wait;
+  }
+
+  // Both are put away first: on a full drive, noting it down can fail.
+  async function putOffRoom() {
+    deciding = false;
+    if (!snap) return;
+    const { room, settings: s } = snap;
+    const [storage, highlights] = [room.storage.count > 0, room.highlights.count > 0];
+    putOff = {
+      storage: storage ? s.storage_limit_gb : putOff.storage,
+      highlights: highlights ? s.highlight_limit_gb : putOff.highlights,
+    };
+    if ((storage && !s.storage_room_asked) || (highlights && !s.highlight_room_asked))
+      await attempt(() => api.putOffRoom(storage, highlights));
+  }
+  async function closeDriveWarning() {
+    later.drive = true;
+    await attempt(api.closeDriveWarning);
+  }
+  function showLargest() {
+    largest = true;
+    sought = "";
+    only = undefined;
+    show("all");
   }
 
   function show(next: typeof view) {
@@ -123,7 +177,9 @@
   async function onkeydown(e: KeyboardEvent) {
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f") return;
     e.preventDefault(); // the browser's own search knows nothing of what isn't laid out
-    if (document.querySelector("dialog[open]") || !recordings.length) return;
+    if (document.querySelector("dialog[open]")) return;
+    if (view === "settings") return settingsField?.select();
+    if (!recordings.length) return;
     if (!shelf) show("all");
     await tick();
     searchField?.select();
@@ -197,11 +253,11 @@
       },
       { name: "Rename", run: () => (renamingId = r.id) },
       {
-        name: "Compress for Discord",
+        name: "Copy for Discord",
         disabled:
           !snap?.has_ffmpeg ||
           !!copy ||
-          !discord(r.duration_ms, r.size_bytes, false, snap.settings.discord_mb).fits,
+          !discord(r.duration_ms, r.size_bytes, false, snap.settings.discord_limit_mb).fits,
         run: () => copyForDiscord(r.id, whole(r)),
       },
       { name: "Copy file", run: () => copyFile(r.id, whole(r)) },
@@ -245,11 +301,15 @@
           action: !open ? { name: "Watch", run: () => watch(r.id) } : undefined,
         });
       }),
+      listen<string>("session", ({ payload: note }) => say({ text: "Session started", note })),
       listen<number>("shrinking", ({ payload: done }) => {
         if (copy) copy.done = done;
       }),
       listen<number>("moving", ({ payload: done }) => {
-        if (snap?.moving != null) snap.moving = done;
+        if (snap?.moving != null) snap = { ...snap, moving: done };
+      }),
+      listen<number>("updating", ({ payload: done }) => {
+        if (snap?.updating != null) snap = { ...snap, updating: done };
       }),
       listen<boolean>("restarted", ({ payload: kept }) =>
         say({
@@ -287,23 +347,36 @@
           </button>
         {/each}
         <span class="apart"></span>
-        {#if snap.games}
+        {#if snap.games.length}
           <button aria-current={view === "games" ? "page" : undefined} onclick={() => show("games")}>
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path
+                d="M6.5 6h7a4 4 0 0 1 3.9 3.2l.7 3.6a2 2 0 0 1-3.5 1.7L13 12.5H7l-1.6 2a2 2 0 0 1-3.5-1.7l.7-3.6A4 4 0 0 1 6.5 6zM6 9.3h2.4M7.2 8.1v2.4M13 9.3h.01"
+              />
+            </svg>
             Games
           </button>
         {/if}
+        <button aria-current={view === "cloud" ? "page" : undefined} onclick={() => show("cloud")}>
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M6 15.5a3.5 3.5 0 0 1-.5-7 4.8 4.8 0 0 1 9.2-.6 3.8 3.8 0 0 1-.5 7.6z" />
+          </svg>
+          Cloud
+        </button>
         <button
           data-tour="settings"
           aria-current={view === "settings" ? "page" : undefined}
-          onclick={() => show("settings")}>Settings</button
+          onclick={() => show("settings")}
         >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3 6h7M14.5 6H17M3 14h2.5M10 14h7" />
+            <circle cx="12.2" cy="6" r="2.2" /><circle cx="7.8" cy="14" r="2.2" />
+          </svg>
+          Settings
+        </button>
       </nav>
       <div class="space">
-        {#if snap.update}
-          <button class="button update settle" onclick={() => attempt(api.openUpdate)}>
-            Get openclip {snap.update.version}
-          </button>
-        {/if}
+        <UpdateButton {snap} {attempt} wide />
         {#if snap.settings.storage_limit_gb}
           <div class="meter" aria-hidden="true"><i style:transform={`scaleX(${full})`}></i></div>
         {/if}
@@ -322,7 +395,30 @@
           {#if snap.status.retrying}openclip goes on trying to turn the recorder back on.{/if}
         </div>
       {/if}
-      {#each warnings(snap) as { strong, text, screen } (strong)}
+      {#if gone}
+        <div class="notice settle" role="status">
+          <strong>{gone.strong}</strong>
+          {gone.text}
+          <button class="button" disabled={snap.searching} onclick={() => attempt(api.acceptLibrary)}>
+            {snap.searching ? "Finding your videos…" : gone.button}
+          </button>
+        </div>
+      {/if}
+      {#if crowded}
+        <div class="notice settle" role="status">
+          <strong>You're over your storage limit.</strong>
+          {crowded.over} openclip deletes none of them until you say so, and that can fill your drive.
+          <button class="button" onclick={() => (deciding = true)}>Make room</button>
+        </div>
+      {/if}
+      {#if filling}
+        <div class="notice settle" role="status">
+          <strong>{filling.strong}</strong>
+          {filling.text}
+          <button class="button" onclick={showLargest}>Show the largest</button>
+        </div>
+      {/if}
+      {#each warnings(snap) as { strong, text, screen, lighter } (strong)}
         <div class="notice settle" role="status">
           <strong>{strong}</strong>
           {text}
@@ -332,6 +428,11 @@
               onclick={() => attempt(() => api.changeSettings({ capture: "screen" }))}
             >
               Record the whole screen
+            </button>
+          {/if}
+          {#if lighter}
+            <button class="button" onclick={() => attempt(() => api.changeSettings(lighter))}>
+              Record lighter
             </button>
           {/if}
         </div>
@@ -360,11 +461,14 @@
       {#key view}
         {#if view === "games"}
           <GamesPage {snap} {attempt} />
+        {:else if view === "cloud"}
+          <CloudPage />
         {:else if !shelf}
           <SettingsPage
             {snap}
             {attempt}
             {say}
+            bind:field={settingsField}
             onreplay={() => {
               show("all");
               touring = true;
@@ -379,19 +483,17 @@
               </p>
             {/if}
             {#if shelved.length}
-              <input
-                bind:this={searchField}
-                class="search"
-                type="text"
-                aria-label="Search recordings"
-                placeholder="Search"
-                spellcheck="false"
-                bind:value={sought}
-                oninput={toTop}
-                onkeydown={(e) => {
-                  if (e.key === "Escape") sought = "";
+              <button
+                class="button quiet sort"
+                title={largest ? "Show the newest first" : "Show the largest first"}
+                onclick={() => {
+                  largest = !largest;
+                  toTop();
                 }}
-              />
+              >
+                {largest ? "Largest first" : "Newest first"}
+              </button>
+              <Search label="Search recordings" bind:value={sought} bind:field={searchField} oninput={toTop} />
             {/if}
           </header>
           {#if played.length > 1}
@@ -420,6 +522,7 @@
                 {#each day.items as recording (recording.id)}
                   <Card
                     {recording}
+                    sized={largest}
                     thumbnailsUrl={snap.thumbnails_url}
                     order={order.get(recording.id) ?? (room > PAGE ? 0 : 12)}
                     onopen={() => watch(recording.id)}
@@ -473,8 +576,8 @@
         recording={open}
         {mediaUrl}
         canTrim={snap.has_ffmpeg}
-        limit={snap.settings.discord_mb}
-        onlimit={(discord_mb) => attempt(() => api.changeSettings({ discord_mb }))}
+        limit={snap.settings.discord_limit_mb}
+        onlimit={(discord_limit_mb) => attempt(() => api.changeSettings({ discord_limit_mb }))}
         compressing={copy?.id === open.id ? copy.done : undefined}
         busy={!!copy && copy.id !== open.id}
         oncompress={(cut) => copyForDiscord(open.id, cut)}
@@ -530,6 +633,8 @@
 {#if snap && calm}
   {#if notice && !later.notice}
     <GameNotice {attempt} onlater={() => (later.notice = true)} />
+  {:else if offer && !later.offer}
+    <GameOffer game={offer} {attempt} onlater={() => (later.offer = true)} />
   {:else if (snap.undecided.count || firstTime) && !playing && !later.highlights}
     <AfterGame
       first={firstTime}
@@ -543,6 +648,27 @@
       }}
       onanswered={() => closeAfterGame(false)}
       onlater={() => closeAfterGame(true)}
+    />
+  {:else if crowded && (deciding || (!playing && roomAsksItself(snap, putOff)))}
+    <RoomQuestion
+      {...crowded}
+      storage={snap.room.storage.count > 0}
+      highlights={snap.room.highlights.count > 0}
+      {attempt}
+      onlater={putOffRoom}
+      onlimit={() => {
+        show(snap?.room.storage.count ? "settings" : "games");
+        putOffRoom();
+      }}
+    />
+  {:else if filling && snap.drive_warning && !later.drive && !playing}
+    <DriveWarning
+      {...filling}
+      onread={closeDriveWarning}
+      onlargest={() => {
+        showLargest();
+        closeDriveWarning();
+      }}
     />
   {/if}
 {/if}
@@ -581,8 +707,8 @@
   aside {
     display: flex;
     flex-direction: column;
-    gap: 24px;
-    padding: 24px 0 24px 24px;
+    gap: 20px;
+    padding: 20px 0 20px 24px;
     overflow-y: auto;
   }
   .name {
@@ -597,8 +723,8 @@
   nav button {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 7px 12px;
+    gap: 10px;
+    padding: 5px 12px;
     background: transparent;
     border: 0;
     border-radius: 8px;
@@ -612,6 +738,19 @@
       transform 200ms var(--settle),
       outline-color 250ms var(--settle),
       outline-offset 250ms var(--settle);
+  }
+  nav .mono {
+    margin-left: auto;
+  }
+  nav svg {
+    flex: none;
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   nav button:focus-visible {
     outline-offset: -2px;
@@ -628,18 +767,11 @@
     color: var(--amber);
   }
   .apart {
-    margin-top: 14px;
+    margin-top: 8px;
   }
   .space {
     margin-top: auto;
     padding: 0 12px;
-  }
-  .update {
-    width: calc(100% + 24px);
-    margin: 0 -12px 20px;
-    background: var(--amber-tint);
-    border-color: var(--hairline-warm);
-    color: var(--amber);
   }
   .meter {
     height: 4px;
@@ -669,25 +801,15 @@
     gap: 16px;
     margin-bottom: 32px;
   }
-  .search {
+  .sort {
     align-self: center;
-    width: 200px;
-    min-width: 96px;
-    height: 36px;
+    min-height: 36px;
     margin-left: auto;
     padding: 0 12px;
-    background: var(--pressed);
-    border: 1px solid var(--hairline);
-    border-radius: 8px;
-    user-select: text;
+    font-size: 13px;
   }
-  .search::placeholder {
-    color: var(--muted);
-  }
-  .search:focus {
-    border-color: var(--hairline-warm);
-    box-shadow: 0 0 0 4px rgba(229, 169, 60, 0.07);
-    outline-color: transparent;
+  .sort + :global(input) {
+    margin-left: 0;
   }
   .games {
     display: flex;
@@ -813,6 +935,12 @@
     color: var(--amber);
   }
 
+  @media (max-height: 760px) {
+    aside {
+      gap: 14px;
+      padding-block: 14px;
+    }
+  }
   @media (max-width: 960px) {
     .app {
       grid-template-columns: 256px minmax(0, 1fr);

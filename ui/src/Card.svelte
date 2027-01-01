@@ -8,6 +8,8 @@
   interface Props {
     recording: Recording;
     thumbnailsUrl: string;
+    /** Say how large it is and not which game it's from. */
+    sized?: boolean;
     /** Its place in line as the list settles in. */
     order: number;
     onopen: () => void;
@@ -22,6 +24,7 @@
   let {
     recording,
     thumbnailsUrl,
+    sized = false,
     order,
     onopen,
     onfavorite,
@@ -35,6 +38,11 @@
   let picture = $state<"loading" | "ready" | "none">("loading");
   const created = $derived(new Date(recording.created_at));
   const title = $derived(displayTitle(recording.title, created));
+</script>
+
+<script module lang="ts">
+  // Without days beside the list, the time alone says little.
+  const day = new Intl.DateTimeFormat([], { day: "numeric", month: "short", year: "numeric" });
 </script>
 
 <!-- Everything in the menu can be reached in other ways too. -->
@@ -71,7 +79,7 @@
       </span>
     </span>
     <span class="title" {title}>{title}</span>
-    <span class="meta mono muted">{clock(created)} / {recording.game ?? size(recording.size_bytes)}</span>
+    <span class="meta mono muted">{sized ? day.format(created) : clock(created)} / {(!sized && recording.game) || size(recording.size_bytes)}</span>
   </button>
   {#if renaming}
     <input

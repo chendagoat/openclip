@@ -3,11 +3,12 @@
 use crate::{
     app::{self, Action, AppState, Moving, Problems},
     game_reports::Connection,
-    hotkeys,
+    hotkeys, presence,
     update::{self, Update},
 };
 use openclip_core::{
-    controller::{keep_outside, Moved, Status},
+    controller::{keep_outside, Moved, RoomAsked, Status},
+    games::Game,
     library::Recording,
     media::Levels,
     settings::{Microphone, Settings},
@@ -46,8 +47,17 @@ pub struct Snapshot {
     /// The same for the highlights' own limit, with those that wait for an answer.
     highlight_bytes: u64,
     undecided: Amount,
-    /// Whether any game that openclip knows runs on this system.
-    games: bool,
+    /// Favorites may have lost their star, and nothing is deleted until the player has read that.
+    library_damaged: bool,
+    /// Videos may still be missing from the library, because openclip just started.
+    searching: bool,
+    /// What each limit would delete, if it may not yet.
+    room: RoomAsked,
+    /// What is free on the drive, if that is little, and whether the player still has to be told.
+    drive_low: Option<u64>,
+    drive_warning: bool,
+    /// The games that openclip knows and that run on this system.
+    games: Vec<Connection>,
     media_url: String,
     /// The same for thumbnails.
     thumbnails_url: String,
@@ -58,11 +68,14 @@ pub struct Snapshot {
     version: &'static str,
     /// A newer openclip, if one was found.
     update: Option<Update>,
+    /// How much of it has arrived, from 0 to 1, while it is being installed.
+    updating: Option<f64>,
     /// How many recordings are in another folder than the one in the settings.
     elsewhere: usize,
     /// How far along moving them is, from 0 to 1, if they are being moved.
     moving: Option<f64>,
-    cs2: Connection,
+    /// Whether openclip can show itself on Discord.
+    discord: bool,
 }
 
 #[tauri::command(async)]
@@ -71,6 +84,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
     let (mut recordings, mut undecided) = (Vec::new(), Amount::default());
     let (mut total_bytes, mut highlight_bytes) = (0, 0);
     let all = c.recordings();
+    let room = c.asks_for_room_in(&all);
     let mut elsewhere = all.clone();
     keep_outside(&mut elsewhere, &c.recordings_dir());
     for recording in all {
@@ -95,7 +109,12 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         total_bytes,
         highlight_bytes,
         undecided,
-        games: !cfg!(target_os = "macos"),
+        library_damaged: c.library_damaged(),
+        searching: c.is_searching(),
+        room,
+        drive_low: c.drive_low(),
+        drive_warning: c.warns_of_drive(),
+        games: state.games.connections(),
         recordings,
         media_url: state.media.url().to_owned(),
         thumbnails_url: state.media.thumbnails_url().to_owned(),
@@ -104,9 +123,10 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         windows: cfg!(windows),
         version: env!("CARGO_PKG_VERSION"),
         update: state.update.lock().unwrap().clone(),
+        updating: *state.updating.lock().unwrap(),
         elsewhere: elsewhere.len(),
         moving: state.moving.lock().unwrap().as_ref().map(|m| m.done),
-        cs2: state.games.connection(),
+        discord: presence::is_possible(),
     }
 }
 
@@ -145,10 +165,16 @@ pub fn change_settings(
 }
 
 #[tauri::command(async)]
-pub fn switch_cs2_highlights(app: AppHandle, on: bool) -> Reply<()> {
-    let result = app.state::<AppState>().games.switch(on);
+pub fn switch_highlights(app: AppHandle, game: Game, on: bool) -> Reply<()> {
+    let result = app.state::<AppState>().games.switch(game, on);
     app::changed(&app);
     result
+}
+
+/// Where the mod loader for Geometry Dash comes from. The window can't name a page of its own.
+#[tauri::command(async)]
+pub fn open_geode(app: AppHandle) -> Reply<()> {
+    app.opener().open_url("https://geode-sdk.org/install", None::<&str>).map_err(|e| e.to_string())
 }
 
 /// The player has read that kills are saved and that the recorder turns on with the game.
@@ -161,6 +187,12 @@ pub fn close_game_notice(app: AppHandle) -> Reply<()> {
 #[tauri::command(async)]
 pub fn close_first_highlights(app: AppHandle) -> Reply<()> {
     edit(&app, |s| s.controller.set_cs2_shown())
+}
+
+/// The player has read that the library was damaged.
+#[tauri::command(async)]
+pub fn accept_library(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.accept_library())
 }
 
 #[tauri::command(async)]
@@ -178,6 +210,30 @@ pub fn delete_undecided(app: AppHandle) -> Reply<()> {
 pub fn would_delete(state: State<AppState>, limit_gb: u32, highlights: bool) -> Amount {
     let (count, bytes) = state.controller.would_delete(limit_gb, highlights);
     Amount { count, bytes }
+}
+
+/// The player lets one limit or both delete the oldest.
+#[tauri::command(async)]
+pub fn make_room(app: AppHandle, storage: bool, highlights: bool) -> Reply<()> {
+    edit(&app, |s| s.controller.make_room(storage, highlights))
+}
+
+/// The player doesn't want to decide about that now.
+#[tauri::command(async)]
+pub fn put_off_room(app: AppHandle, storage: bool, highlights: bool) -> Reply<()> {
+    edit(&app, |s| s.controller.put_off_room(storage, highlights))
+}
+
+/// Sets a limit after the player was shown what it deletes.
+#[tauri::command(async)]
+pub fn agree_to_limit(app: AppHandle, limit_gb: u32, highlights: bool) -> Reply<()> {
+    edit(&app, |s| s.controller.agree_to_limit(limit_gb, highlights))
+}
+
+/// The player has read that the drive is almost full.
+#[tauri::command(async)]
+pub fn close_drive_warning(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.close_drive_warning())
 }
 
 #[tauri::command(async)]
@@ -382,6 +438,12 @@ pub fn open_update(app: AppHandle) -> Reply<()> {
     let update = app.state::<AppState>().update.lock().unwrap().clone();
     let url = update.ok_or("there is no update")?.url;
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Installs the newer version and opens it. If that works, openclip closes.
+#[tauri::command(async)]
+pub fn install_update(app: AppHandle) -> Reply<()> {
+    update::install(&app)
 }
 
 /// While the window listens for a new hotkey, the current ones must not fire.

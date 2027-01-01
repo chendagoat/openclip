@@ -1,9 +1,9 @@
 use crate::{
     capture::{self, Screen, Source, System, Value},
-    Error, Result,
+    turns, Error, Result,
 };
 use libobs_wrapper::{
-    capabilities::{EncoderTypeInfo, ListValue, PropertyKind},
+    capabilities::{EncoderTypeInfo, ListValue, ObsCapabilities, PropertyKind},
     context::ObsContext,
     data::{
         audio::{AudioMixMask, ObsAudioInfo},
@@ -69,6 +69,37 @@ struct Running {
     frames: Frames,
 }
 
+/// Whether a game and the encoder would fight over the processor.
+fn has_few_cores() -> bool {
+    cores() <= 4
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// Puts Apple's encoder that runs on the processor behind x264, which does as well. OBS takes at most
+/// one finished picture from it for each new one (mac-videotoolbox 32.1, `vt_encode`). Once it has
+/// fallen behind on a slow Mac it stays there, and OBS can't save a clip until it catches up.
+fn last_resort_last<T>(encoders: &mut [T], id: impl Fn(&T) -> &str) {
+    encoders.sort_by_key(|encoder| id(encoder) == "com.apple.videotoolbox.videoencoder.h264");
+}
+
+fn encoders(capabilities: &ObsCapabilities) -> Vec<&EncoderTypeInfo> {
+    let mut all = capabilities.select_video_encoder().codec("h264").prefer_hardware().matches();
+    last_resort_last(&mut all, |encoder| encoder.id());
+    all
+}
+
+/// How many pictures x264 works on at once. By itself it takes one and a half for every core, and
+/// keeps several whole pictures in memory for each: almost 1 GB at 1080p with 16 cores, where 4 do
+/// the same work in 380 MB. `None` leaves it to x264, which takes fewer on a small processor.
+fn x264_threads((width, height): (u32, u32), fps: u32, cores: usize) -> Option<u32> {
+    let pixels = u64::from(width) * u64::from(height) * u64::from(fps);
+    let large = pixels > 2 * 1920 * 1080 * 60;
+    (cores >= 4).then_some(if large && cores >= 8 { 8 } else { 4 })
+}
+
 /// How many frames there should have been since the start, and how many were late.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Frames {
@@ -119,6 +150,12 @@ impl ObsRecorder {
         self.running.as_ref().map(|r| r.encoder.as_str())
     }
 
+    /// The encoder that the next start will try first.
+    pub fn likely_encoder(&self) -> Option<String> {
+        let capabilities = self.context.capabilities().ok()?;
+        encoders(&capabilities).first().map(|encoder| encoder.id().to_owned())
+    }
+
     /// Starts keeping the last seconds of play.
     pub fn start(&mut self) -> Result<()> {
         if self.running.is_some() {
@@ -136,6 +173,7 @@ impl ObsRecorder {
         self.screen = Screen::main(); // it may have changed since last time
         self.context.reset_video(video_info(&self.config.settings, &self.screen))?;
         let picture = self.build_scene()?;
+        self.sound_gets_turns(true);
 
         let capabilities = self.context.capabilities()?;
         let audio_type = capabilities
@@ -153,8 +191,7 @@ impl ObsRecorder {
         // An encoder can be listed and still not work (an old driver, no free hardware session),
         // so the only real test is to start with it.
         let mut failures = Vec::new();
-        for encoder in capabilities.select_video_encoder().codec("h264").prefer_hardware().matches()
-        {
+        for encoder in encoders(&capabilities) {
             match self.try_encoder(encoder, &audio) {
                 Ok(video) => {
                     log::info!("recording with {}", encoder.id());
@@ -265,9 +302,18 @@ impl ObsRecorder {
         missed(before, now)
     }
 
+    /// See [`turns`]. Only while recording, or OBS would mix sound for nothing.
+    fn sound_gets_turns(&self, on: bool) {
+        let change = if on { turns::begin } else { turns::end };
+        if let Err(e) = self.scene.runtime().run_with_obs_result(change) {
+            log::warn!("the sound may fall behind on a slow computer: {e}");
+        }
+    }
+
     /// Lets go of the screen and the microphone. OBS can't stop drawing altogether, so it draws
     /// next to nothing until the next start.
     fn rest(&mut self) {
+        self.sound_gets_turns(false);
         if let Err(e) = self.scene.clear() {
             log::warn!("could not let go of the screen: {e}");
         }
@@ -290,7 +336,9 @@ impl ObsRecorder {
         self.last_clip = Some(asked);
         // Long clips take a while on a hard drive, which writes at least 20 MB a second.
         let patience = Duration::from_secs(30 + self.config.settings.clip_bytes() / 20_000_000);
-        Ok((self.replay.save_buffer_with_timeout(patience)?.into(), asked))
+        let clip = self.replay.save_buffer_with_timeout(patience)?.into();
+        log::info!("OBS took {:.1} s to save", asked.elapsed().as_secs_f32());
+        Ok((clip, asked))
     }
 
     pub fn start_session(&mut self) -> Result<()> {
@@ -409,12 +457,23 @@ impl ObsRecorder {
         data.set_int("keyint_sec", 1)?;
         if encoder.id() == "obs_x264" {
             // Looks the same as OBS's usual "veryfast" at these bitrates, for about half the work.
-            data.set_string("preset", "superfast")?;
+            data.set_string("preset", if has_few_cores() { "ultrafast" } else { "superfast" })?;
+            let size = output_size((self.screen.width, self.screen.height), s.output_height);
+            if let Some(threads) = x264_threads(size, s.fps, cores()) {
+                data.set_string("x264opts", format!("threads={threads}"))?;
+            }
         } else if encoder.id().contains("nvenc") {
             // These polish low bitrates by using the parts of the graphics card that games need.
             data.set_string("multipass", "disabled")?;
             data.set_bool("adaptive_quantization", false)?;
             data.set_bool("lookahead", false)?;
+            data.set_bool("psycho_aq", false)?; // what OBS before version 31 calls it
+                                                // OBS's usual "p5" keeps an older card busy for a difference nobody sees here.
+            data.set_string("preset", "p3")?;
+            data.set_string("preset2", "p3")?;
+        } else if encoder.id().contains("qsv") {
+            // Intel graphics share their memory and their power with the processor and the game.
+            data.set_string("target_usage", "TU7")?;
         } else if encoder.id().contains("amf") {
             // OBS's usual "quality" keeps the encoder of an AMD card busy most of the time.
             data.set_string("preset", "speed")?;
@@ -677,6 +736,9 @@ impl Recorder for ObsRecorder {
     fn encoder(&self) -> Option<String> {
         ObsRecorder::encoder(self).map(str::to_owned)
     }
+    fn likely_encoder(&self) -> Option<String> {
+        ObsRecorder::likely_encoder(self)
+    }
     fn wayland_token(&self) -> Option<String> {
         ObsRecorder::wayland_token(self)
     }
@@ -687,7 +749,7 @@ impl Recorder for ObsRecorder {
 
 #[cfg(test)]
 mod tests {
-    use super::{game_name, missed, output_size, Frames};
+    use super::{game_name, last_resort_last, missed, output_size, x264_threads, Frames};
 
     #[test]
     fn names_games_after_their_window() {
@@ -705,6 +767,28 @@ mod tests {
         assert_eq!(missed(at(100, 5), at(200, 30)), 0.25);
         assert_eq!(missed(at(100, 5), at(100, 5)), 0.0);
         assert_eq!(missed(at(900, 90), at(60, 0)), 0.0); // counted anew
+    }
+
+    #[test]
+    fn apples_slow_encoder_comes_after_x264() {
+        const SLOW: &str = "com.apple.videotoolbox.videoencoder.h264";
+        let card = "com.apple.videotoolbox.videoencoder.ave.avc";
+        let order = |mut ids: Vec<&'static str>| {
+            last_resort_last(&mut ids, |id| id);
+            ids
+        };
+        assert_eq!(order(vec![card, SLOW, "obs_x264"]), [card, "obs_x264", SLOW]);
+        assert_eq!(order(vec![SLOW]), [SLOW]);
+        assert_eq!(order(vec!["h264_texture_amf", "obs_x264"]), ["h264_texture_amf", "obs_x264"]);
+    }
+
+    #[test]
+    fn x264_takes_no_more_threads_than_it_needs() {
+        assert_eq!(x264_threads((1920, 1080), 60, 16), Some(4));
+        assert_eq!(x264_threads((1280, 720), 30, 4), Some(4));
+        assert_eq!(x264_threads((3840, 2160), 60, 16), Some(8));
+        assert_eq!(x264_threads((3840, 2160), 60, 4), Some(4));
+        assert_eq!(x264_threads((1280, 720), 30, 2), None);
     }
 
     #[test]

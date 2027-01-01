@@ -28,7 +28,7 @@
     <button class="button main" disabled={busy} onclick={() => answer(api.closeGameNotice)}>
       Got it
     </button>
-    <button class="button quiet" disabled={busy} onclick={() => answer(() => api.switchCs2(false))}>
+    <button class="button quiet" disabled={busy} onclick={() => answer(() => api.switchHighlights("cs2", false))}>
       Turn it off
     </button>
   </div>

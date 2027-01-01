@@ -2,6 +2,11 @@
 # that clips and settings outlive all of it. It writes to the real settings folder and closes
 # openclip, so it only runs on a build server.
 $ErrorActionPreference = 'Stop'
+# GitHub shows this next to the failed step, also to people who can't open the log.
+trap {
+    Write-Host "::error::$("$_`n$($_.ScriptStackTrace)" -replace '%', '%25' -replace "`r" -replace "`n", '%0A')"
+    exit 1
+}
 if (-not $env:CI) { throw 'This changes the openclip on this PC, so it only runs on a build server.' }
 Set-Location (Split-Path $PSScriptRoot)
 
@@ -72,17 +77,20 @@ Check 'nothing is recorded before someone turns the recorder on' (-not (Clips))
 Stop-Process -Name openclip
 Start-Sleep 1
 
-Write-Host "`n== Save a clip, on a PC where Counter-Strike 2 was played"
+Write-Host "`n== Save a clip, on a PC with Counter-Strike 2 and Geometry Dash"
 $steam = "$env:TEMP\a steam"
 $cfg = "$steam\steamapps\common\CS\game\csgo\cfg"
 $reports = "$cfg\gamestate_integration_openclip.cfg"
-New-Item -ItemType Directory -Force $cfg | Out-Null
+$geode = "$steam\steamapps\common\Geometry Dash\geode"
+$mod = "$geode\mods\chendagoat.openclip.geode"
+New-Item -ItemType Directory -Force $cfg, $geode | Out-Null
 Set-Content "$cfg\autoexec.cfg" 'mine'
 Set-Content "$steam\steamapps\appmanifest_730.acf" '"AppState" { "installdir" "CS" "LastPlayed" "1767200000" }'
+Set-Content "$steam\steamapps\appmanifest_322170.acf" '"AppState" { "installdir" "Geometry Dash" "LastPlayed" "1767200000" }'
 New-Item -Force 'HKCU:\Software\Valve\Steam' | Out-Null
 Set-ItemProperty 'HKCU:\Software\Valve\Steam' SteamPath $steam
 New-Item -ItemType Directory -Force $data | Out-Null
-[IO.File]::WriteAllText("$data\settings.json", '{"capture":"screen","started":true,"toured":true,"buffer_seconds":45}')
+[IO.File]::WriteAllText("$data\settings.json", '{"capture":"screen","started":true,"toured":true,"buffer_seconds":45,"cs2_told":true,"cs2_shown":true,"geometry_dash_highlights":true}')
 Start-Process $desktop
 WaitFor 'its window opens from the desktop' { Window }
 # OBS takes a while to load, and until then saving says so and does nothing.
@@ -106,11 +114,36 @@ if (-not (SaveClip)) {
 }
 Write-Host 'ok: a clip is saved in Videos'
 Check 'the game was asked to report kills' (Test-Path $reports)
+Check 'Geometry Dash got openclip''s part of it' ((Get-Item $mod).Length -gt 0)
 Start-Sleep 3
 $clip = (Clips)[0].FullName
-$stats = & "$app\tools\ffmpeg.exe" -loglevel error -ss 1 -i $clip -an -frames:v 1 -vf 'signalstats,metadata=print:file=-' -f null -
-$brightest = [int](($stats | Select-String 'YMAX=(\d+)').Matches[0].Groups[1].Value)
+# Every frame, because the recorder may have run for less than a second.
+$stats = & "$app\tools\ffmpeg.exe" -loglevel error -i $clip -an -vf 'signalstats,metadata=print:file=-' -f null -
+$brightest = ($stats | Select-String 'YMAX=(\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Measure-Object -Maximum).Maximum
 Check "the clip shows a picture (brightest pixel $brightest)" ($brightest -gt 100)
+
+Write-Host "`n== Highlights"
+$port, $token = (Get-Content "$geode\config\chendagoat.openclip\address.txt") -split ' '
+function Say($path, $report) {
+    $body = $report | ConvertTo-Json -Compress -Depth 5
+    Invoke-WebRequest -UseBasicParsing -Method Post -Body $body "http://127.0.0.1:$port$path" | Out-Null
+}
+function Kills($kills) {
+    Say '/' @{
+        auth = @{ token = $token }; provider = @{ steamid = '1' }
+        map = @{ name = 'de_mirage'; phase = 'live'; mode = 'casual' }
+        player = @{ steamid = '1'; match_stats = @{ kills = $kills } }
+    }
+}
+Kills 0
+Say '/geometry-dash' @{ token = $token; event = 'complete'; level = 'Stereo Madness' }
+Kills 1
+# With clips of 45 seconds, a kill is saved after 36.
+Start-Sleep 15
+WaitFor 'a kill and a level became highlights' {
+    $library = Get-Content "$data\library.json" -Raw
+    $library -match '1 kill on Mirage' -and $library -match 'Completed Stereo Madness'
+}
 
 Write-Host "`n== What it uses while recording"
 # openclip and the processes that draw its window.
@@ -155,8 +188,16 @@ Check 'the version is the new one' ((Get-ItemProperty $registry).DisplayVersion 
 Check 'files that openclip no longer has are gone' (-not (Test-Path $dropped | Where-Object { $_ }))
 Same 'clips, settings and library are the same after the update' $before
 Check 'the game still reports kills' (Test-Path $reports)
-Start-Process $startMenu
+Write-Host "`n== Update the way openclip does it by itself"
+Set-Content "$app\third-party.txt" 'an old version of this file'
+# Not with -Wait, which would also wait for the openclip that this opens.
+$p = Start-Process $setup '/P', '/UPDATE', '/R', '/ARGS', '--recording' -PassThru
 WaitFor 'the updated openclip opens' { Window }
+WaitFor 'the installer is done' { $p.HasExited }
+Check 'its files are the new ones' ((Get-Item "$app\third-party.txt").Length -gt 100)
+$line = (Get-CimInstance Win32_Process -Filter "name='openclip.exe'").CommandLine
+Check "it was told to record ($line)" ($line -match '--recording')
+Same 'clips, settings and library are the same after that too' $before
 Stop-Process -Name openclip
 Start-Sleep 1
 
@@ -169,7 +210,7 @@ WaitFor 'openclip is gone' { -not (Test-Path "$app\openclip.exe") -and -not (Tes
 WaitFor 'Installed apps no longer lists it' { -not (Test-Path $registry) }
 Check 'both shortcuts are gone' (-not (Test-Path $startMenu) -and -not (Test-Path $desktop))
 Same 'clips, settings and library are the same after uninstalling' $before
-Check 'the file for the game is gone, and only that' (-not (Test-Path $reports) -and (Test-Path "$cfg\autoexec.cfg"))
+Check 'the files for the games are gone, and only those' (-not (Test-Path $reports) -and -not (Test-Path $mod) -and (Test-Path "$cfg\autoexec.cfg"))
 Check 'sounds and copies are gone' (-not (Test-Path "$data\sounds") -and -not (Test-Path "$data\copies"))
 Remove-Item "$app\my own clip.mp4"
 $left = @(Get-ChildItem -Recurse -File $app -ErrorAction SilentlyContinue)

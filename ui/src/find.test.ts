@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Recording } from "./api";
-import { find, gamesIn } from "./find";
+import { find, fits, gamesIn } from "./find";
 
 const made = (id: number, more: Partial<Recording>): Recording => ({
   id,
@@ -40,4 +40,10 @@ test("lists the games, and none for recordings without one", () => {
     { name: "Rocket League", count: 1 },
   ]);
   expect(gamesIn([all[3]])).toEqual([]);
+});
+
+test("settings are found by the start of any word", () => {
+  const text = "Frames per second picture fps 720p";
+  for (const sought of ["", "fr", "FPS pict", "720", "second, frames"]) expect(fits(text, sought)).toBe(true);
+  for (const sought of ["rames", "fps sound"]) expect(fits(text, sought)).toBe(false);
 });

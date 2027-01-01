@@ -2,6 +2,7 @@
   import { api, type Snapshot } from "./api";
   import { highlightLimit } from "./effects";
   import { games, type Game } from "./games";
+  import Cs2Options from "./Cs2Options.svelte";
   import GameTile from "./GameTile.svelte";
   import Limit from "./Limit.svelte";
   import Row from "./Row.svelte";
@@ -44,15 +45,21 @@
       <h2>{chosen.short}</h2>
       <div>
         <Row name="What it saves" effect={chosen.saves}>
-          <p class="fact">Every kill</p>
+          <p class="fact">{chosen.moments}</p>
           {#if chosen.problem}
             <p class="problem settle" role="status">{chosen.problem}</p>
           {/if}
         </Row>
+        {#if chosen.needs}
+          <Row name="What it needs" effect={chosen.needs.text}>
+            <button class="button" onclick={() => attempt(chosen.needs!.get)}>{chosen.needs.button}</button>
+          </Row>
+        {/if}
         {#if chosen.on}
           <Row name="Connection" effect={chosen.next}>
             <p class="fact" role="status">{chosen.connection}</p>
           </Row>
+          {#if chosen.id === "cs2"}<Cs2Options {snap} {attempt} />{/if}
         {/if}
       </div>
     </section>
@@ -64,7 +71,7 @@
   <div>
     <Row
       name="Space for highlights, in gigabytes"
-      effect={highlightLimit(snap.settings.highlight_limit_gb, snap.highlight_bytes)}
+      effect={highlightLimit(snap.settings.highlight_limit_gb, snap.highlight_bytes, snap.settings.highlight_limit_deletes)}
     >
       <Limit
         label="Space for highlights"

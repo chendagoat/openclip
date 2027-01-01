@@ -2,12 +2,15 @@
 
 pub mod controller;
 pub mod cs2;
+pub mod games;
+pub mod geometry_dash;
 pub mod highlights;
 pub mod library;
 pub mod media;
 mod moving;
 pub mod settings;
 pub mod shrink;
+pub mod steam;
 
 mod store;
 
@@ -33,6 +36,8 @@ pub enum Error {
     Full { needed: u64, free: u64 },
     #[error("openclip is still saving or moving videos; try again in a moment")]
     Busy,
+    #[error("openclip is still finding your videos; try again in a moment")]
+    Searching,
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]

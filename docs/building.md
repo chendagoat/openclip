@@ -39,6 +39,20 @@ cargo test -p openclip-engine -- --ignored   # records your screen for about 15 
 | `crates/engine` | recording, through OBS |
 | `src-tauri` | the app: tray, hotkeys, window |
 | `ui` | what's in the window |
+| `mods/geometry-dash` | the mod that tells openclip about Geometry Dash |
+
+## The mod for Geometry Dash
+
+GitHub builds it for every pull request and puts it inside the installers. Without it openclip works, but says so when
+someone turns that game on. To build it yourself, set up the [Geode SDK](https://docs.geode-sdk.org), run `geode build` in
+`mods/geometry-dash`, and copy the `.geode` file it makes to `target/geometry-dash/openclip.geode` before you build
+openclip. When the game gets a new version, `gd` and `geode` in its `mod.json` have to follow.
+
+## Show on Discord
+
+The switch for it appears once `APPLICATION` in `src-tauri/src/presence.rs` holds the ID of an application made at
+<https://discord.com/developers/applications>. To try one first, set `OPENCLIP_DISCORD_APPLICATION` to its ID and run
+openclip.
 
 ## Build the Windows installer
 

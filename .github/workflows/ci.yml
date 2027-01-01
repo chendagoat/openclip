@@ -51,13 +51,41 @@ jobs:
             sleep 2
             cargo test -p openclip-engine --test record --locked -- --ignored --nocapture'
 
+  # openclip's part of Geometry Dash, a mod for its mod loader, Geode. It goes inside every installer.
+  # The action is fixed to one version, because what it builds runs in people's games.
+  geometry-dash-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        with: { path: mods/geometry-dash, combine: true }
+
+  geometry-dash:
+    needs: geometry-dash-build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        id: both
+      - run: cp "${{ steps.both.outputs.build-output }}"/*.geode "$RUNNER_TEMP/openclip.geode"
+      - uses: actions/upload-artifact@v4
+        with: { name: geometry-dash, path: '${{ runner.temp }}/openclip.geode', retention-days: 30 }
+
   windows:
+    needs: geometry-dash
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
+      # After the cache, which deletes loose files in target if it isn't an exact match.
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       # Windows PowerShell, the one every PC has.
       - name: Build the installer
         shell: powershell
@@ -72,17 +100,24 @@ jobs:
         run: |
           cygpath -w "$PWD/target/release" >> "$GITHUB_PATH"
           cygpath -w "$PWD/target/installer/tools" >> "$GITHUB_PATH"
+      # Part of openclip is only compiled here, such as looking for Steam in the registry.
+      - run: cargo clippy --workspace --all-targets --release --locked -- -D warnings
       - run: cargo test --workspace --release --locked
       - name: Record a screen
         run: cargo test -p openclip-engine --test record --release --locked -- --ignored --nocapture
 
   linux-packages:
+    needs: geometry-dash
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
+      # After the cache, which deletes loose files in target if it isn't an exact match.
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       - name: Install what the build needs
         run: |
           sudo apt-get update
@@ -105,19 +140,24 @@ jobs:
         with: { name: openclip-linux, path: target/release/bundle/linux/*, retention-days: 30 }
 
   macos:
+    needs: geometry-dash
     strategy:
       fail-fast: false
       matrix:
         arch: [arm64, x86_64]
     # Trying the Apple silicon app takes an Apple silicon Mac, and GitHub often has none free. Only
     # building it works on an Intel one too, so a release doesn't have to wait.
-    runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-latest' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true, key: '${{ matrix.arch }}' }
+      # After the cache, which deletes loose files in target if it isn't an exact match.
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       - run: brew install simde nasm pkgconf
       - uses: actions/cache/restore@v4
         id: downloads
@@ -143,8 +183,23 @@ jobs:
           ditto /tmp/openclip/openclip.app /Applications/openclip.app
           hdiutil detach /tmp/openclip
           ./scripts/try-package.sh /Applications/openclip.app/Contents/MacOS/openclip
-      - run: cargo test --workspace --release --locked --no-fail-fast
+      # Names the tests that fail next to the step, also for people who can't open the log.
+      - name: Run the tests
         if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          cargo test --workspace --release --locked --no-fail-fast 2>&1 | tee tests.log || {
+            grep -E '\.\.\. FAILED$|panicked at|^error' -A1 tests.log | head -40 | sed 's/%/%25/g' | awk 'BEGIN { printf "::error::" } { printf "%s%%0A", $0 }'
+            exit 1
+          }
+        env:
+          DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
+      - name: Replace an app the way an update does
+        if: github.event_name == 'pull_request'
+        run: |
+          export OPENCLIP_DMG=$(echo "$PWD"/target/release/bundle/dmg/*.dmg)
+          cargo test -p openclip --release --locked -- --ignored replaces_a_real_mac_app
         env:
           DYLD_FRAMEWORK_PATH: ${{ github.workspace }}/target/release
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/target/release
@@ -153,10 +208,8 @@ jobs:
   # installer. It stays a draft until someone publishes it on GitHub, and only then does openclip
   # tell people about it.
   release:
-    # A Mac app that couldn't be built is left out.
-    if: >-
-      always() && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
-      needs.windows.result == 'success' && needs.linux-packages.result == 'success'
+    # Only with every installer, or a download button in the README would lead nowhere.
+    if: github.ref == 'refs/heads/main'
     needs: [linux, windows, linux-packages, macos]
     runs-on: ubuntu-24.04
     permissions:
@@ -173,8 +226,8 @@ jobs:
           mv openclip_*_x64-setup.exe openclip-windows-x64-setup.exe
           mv openclip_*_amd64.deb openclip-linux-ubuntu.deb
           mv openclip_*_x86_64.AppImage openclip-linux.AppImage
-          if ls openclip_*_arm64.dmg; then mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg; fi
-          if ls openclip_*_x86_64.dmg; then mv openclip_*_x86_64.dmg openclip-mac-intel.dmg; fi
+          mv openclip_*_arm64.dmg openclip-mac-apple-silicon.dmg
+          mv openclip_*_x86_64.dmg openclip-mac-intel.dmg
       - name: Draft the release, unless this version is out already
         run: |
           tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)

@@ -7,23 +7,21 @@
     /** What it does. Also its name for screen readers. */
     label: string;
     keys?: string;
-    /** The one that finishes the job. */
-    main?: boolean;
     /** Something was changed with it. */
     changed?: boolean;
-    /** Where its tooltip goes, so that it stays in the window. */
-    tip?: "up" | "down" | "up-left" | "down-left";
+    /** Whether it says so in a tooltip. */
+    tip?: boolean;
     /** What is drawn in it, on a square of 20 by 20. */
     children: Snippet;
   }
-  let { label, keys, main, changed, tip = "up", children, ...rest }: Props = $props();
+  let { label, keys, changed, tip = true, children, ...rest }: Props = $props();
 </script>
 
-<span class={["tool", tip]}>
-  <button type="button" class={{ main, changed }} aria-label={label} {...rest}>
+<span class="tool">
+  <button type="button" class={{ changed }} aria-label={label} {...rest}>
     {@render children()}
   </button>
-  <span class="tip" aria-hidden="true">{label} {#if keys}<Keys {keys} />{/if}</span>
+  {#if tip}<span class="tip" aria-hidden="true">{label} {#if keys}<Keys {keys} />{/if}</span>{/if}
 </span>
 
 <style>
@@ -71,18 +69,12 @@
   .changed {
     color: var(--amber);
   }
-  .main:not(:disabled) {
-    background: var(--amber);
-    color: var(--on-amber);
-  }
-  .main:hover:not(:disabled) {
-    background: var(--amber-lit);
-  }
 
   .tip {
     position: absolute;
     z-index: 1;
-    left: 50%;
+    right: 0;
+    bottom: calc(100% + 8px);
     padding: 3px 10px;
     background: var(--raised);
     border: 1px solid var(--hairline);
@@ -92,25 +84,10 @@
     white-space: nowrap;
     opacity: 0;
     visibility: hidden;
-    transform: translate(-50%, 0);
     pointer-events: none;
     transition:
       opacity 150ms var(--settle),
       visibility 150ms;
-  }
-  .up .tip,
-  .up-left .tip {
-    bottom: calc(100% + 8px);
-  }
-  .down .tip,
-  .down-left .tip {
-    top: calc(100% + 8px);
-  }
-  .up-left .tip,
-  .down-left .tip {
-    left: auto;
-    right: 0;
-    transform: none;
   }
   /* Not while the pointer only passes by. */
   button:hover + .tip {

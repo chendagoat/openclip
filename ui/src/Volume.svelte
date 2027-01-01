@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Keys from "./Keys.svelte";
   import Tool from "./Tool.svelte";
 
   interface Props {
@@ -20,19 +21,25 @@
 </script>
 
 <span class="volume">
-  <!-- First, so that it opens away from the button and doesn't push it out from under the pointer. -->
-  <input
-    type="range"
-    aria-label={`${name} volume`}
-    min="0"
-    max="1"
-    step="0.05"
-    bind:value={level}
-    style:--level={`${level * 100}%`}
-  />
+  <!-- Above the button, so that it takes nothing from the timeline beside it. -->
+  <span class="slide">
+    <label>
+      {name}
+      <input
+        type="range"
+        aria-label={`${name} volume`}
+        min="0"
+        max="1"
+        step="0.05"
+        bind:value={level}
+        style:--level={`${level * 100}%`}
+      />
+    </label>
+    <Keys {keys} />
+  </span>
   <Tool
     label={`${name} ${level > 0 ? "off" : "on"}`}
-    {keys}
+    tip={false}
     changed={level < 1}
     onclick={toggle}
   >
@@ -54,29 +61,58 @@
 
 <style>
   .volume {
+    position: relative;
     display: inline-flex;
-    align-items: center;
   }
   /* Out of the way until the pointer or the keyboard gets here. */
+  .slide {
+    position: absolute;
+    z-index: 1;
+    right: 0;
+    bottom: calc(100% + 8px);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 10px 5px 12px;
+    background: var(--raised);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    box-shadow: var(--shade);
+    font-size: 12px;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity 150ms var(--settle),
+      visibility 150ms;
+  }
+  /* So that the pointer can get there without losing it. */
+  .slide::after {
+    content: "";
+    position: absolute;
+    inset: 100% 0 -9px;
+  }
+  .volume:hover .slide,
+  .volume:has(:focus-visible) .slide {
+    opacity: 1;
+    visibility: visible;
+  }
+  .volume:hover .slide {
+    transition-delay: 100ms;
+  }
+  label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
   input {
-    width: 0;
+    width: 96px;
     height: 24px;
     margin: 0;
     appearance: none;
     background: none;
     border-radius: 6px;
-    opacity: 0;
     cursor: pointer;
-    transition:
-      width 250ms var(--settle),
-      margin 250ms var(--settle),
-      opacity 200ms var(--settle);
-  }
-  .volume:hover input,
-  .volume:has(:focus-visible) input {
-    width: 64px;
-    margin-left: 8px;
-    opacity: 1;
   }
   input::-webkit-slider-runnable-track {
     height: 4px;
