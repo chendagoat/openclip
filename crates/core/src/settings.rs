@@ -167,8 +167,17 @@ impl Settings {
                 }
             }
         }
-        settings.limits_lost |= lost;
+        if lost {
+            settings.lose_limits();
+        }
         settings
+    }
+
+    /// Nobody knows whether the limits are the player's own. What the player allowed was meant for
+    /// other ones, or for other recordings.
+    pub(crate) fn lose_limits(&mut self) {
+        self.limits_lost = true;
+        (self.storage_limit_deletes, self.highlight_limit_deletes) = (false, false);
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {

@@ -120,7 +120,7 @@ test("says so once about a drive that is almost full", () => {
   expect(say(null)).toBeUndefined();
   expect(say(7.5e9)!.text).toContain("7.5 GB is left, enough for about 100 clips");
   expect(say(8e7)!.text).toContain("enough for about 1 clip.");
-  expect(say(0)!.text).toContain("Nothing is left");
+  expect(say(0)!.text).toContain("Less than 100 MB is left");
   expect(say(5e8, 5e8)).toBeUndefined(); // the last warning says it already
 });
 

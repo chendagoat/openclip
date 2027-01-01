@@ -397,7 +397,7 @@
       {#if crowded}
         <div class="notice settle" role="status">
           <strong>You're over your storage limit.</strong>
-          {crowded.over} openclip keeps everything until you decide, and that can fill your drive.
+          {crowded.over} openclip deletes none of them until you say so, and that can fill your drive.
           <button class="button" onclick={() => (deciding = true)}>Make room</button>
         </div>
       {/if}

@@ -14,8 +14,8 @@ nobody was ever asked about. Once clips can go to a cloud, the limit must never 
   the player says yes, even over the limit. People who already use openclip are asked too. It asks by itself
   once. After "Not now" a line in the window stays, with a button that asks again.
 - Lowering a limit and confirming what that deletes is a yes as well, for that limit only.
-- **Never over a game.** Messages wait until no game is open and nothing is fullscreen. Off Windows, only games
-  that openclip knows can be noticed.
+- **Never over a game.** Messages wait until no game is open and nothing is fullscreen. Games in a
+  window, and any game off Windows, are only noticed if openclip makes highlights of them.
 - **Sessions.** Starting one says for how long there is room.
 - **Settings.** A switch for the drive warning and a choice of 5, 10, 25 or 50 GB. The alarm at about 1 GB stays
   and can't be turned off.
@@ -26,6 +26,8 @@ nobody was ever asked about. Once clips can go to a cloud, the limit must never 
 - Clips and highlights have a limit each, so each needs its own yes. Without it, or if it can't be read, that
   limit deletes nothing.
 - The window can't set the yes through the general settings call.
+- A yes ends when the limits are lost, or when a folder with older recordings is chosen. It was meant for others.
+- Nobody is asked about highlights while some still wait to be kept or deleted, because those would go first.
 - A limit and its yes are saved together. Otherwise a yes could apply to the old limit.
 - While the library is damaged, the limits are lost or videos are still being looked for, nobody is asked for
   the yes: the message about that comes first.

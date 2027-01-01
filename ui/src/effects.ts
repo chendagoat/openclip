@@ -194,7 +194,7 @@ export function driveWarning({ drive_low, settings: s, status }: Pick<Snapshot, 
   const clips = Math.floor(drive_low / bytesFor(s.buffer_seconds, s));
   return {
     strong: "Your recordings drive is getting full.",
-    text: `${drive_low ? `About ${size(drive_low)} is left, enough for about ${clips} clip${clips === 1 ? "" : "s"}.` : "Nothing is left."} Once it's full, nothing more can be saved.`,
+    text: `${drive_low ? `About ${size(drive_low)} is left, enough for about ${clips} clip${clips === 1 ? "" : "s"}.` : "Less than 100 MB is left."} Once it's full, nothing more can be saved.`,
   };
 }
 

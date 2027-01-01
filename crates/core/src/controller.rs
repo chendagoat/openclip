@@ -973,9 +973,12 @@ impl Controller {
             let (count, bytes) = if may { (0, 0) } else { self.would_delete(limit_gb, highlights) };
             Deletes { count, bytes }
         };
+        // Those that nobody has decided about would go first, and that is a question of its own.
+        let undecided = self.recordings().iter().any(|r| r.undecided);
+        let highlights = settings.highlight_limit_deletes || undecided;
         RoomAsked {
             storage: ask(settings.storage_limit_deletes, settings.storage_limit_gb, false),
-            highlights: ask(settings.highlight_limit_deletes, settings.highlight_limit_gb, true),
+            highlights: ask(highlights, settings.highlight_limit_gb, true),
         }
     }
 
@@ -1103,7 +1106,9 @@ impl Controller {
             new.storage_limit_deletes = settings.storage_limit_deletes;
             new.highlight_limit_deletes = settings.highlight_limit_deletes;
             new.room_asked = settings.room_asked && limits(&new) == limits(&settings);
-            new.space_warned = settings.space_warned;
+            // Another folder may be on another drive.
+            new.space_warned =
+                settings.space_warned && new.recordings_dir == settings.recordings_dir;
             new.picture_chosen = settings.picture_chosen || new.picture() != settings.picture();
             new.wayland_token = settings.wayland_token.clone();
             // These go together with the file in the game's folder, and have methods of their own.
@@ -1433,7 +1438,7 @@ impl Controller {
         if let Err(e) = lock(&self.library).set_damaged() {
             log::warn!("could not note down that stars may be missing: {e}");
         }
-        if let Err(e) = self.note(|s| s.limits_lost = true) {
+        if let Err(e) = self.note(Settings::lose_limits) {
             log::warn!("could not note down that the limits may be wrong: {e}");
         }
         self.adopt(files);
@@ -2702,6 +2707,57 @@ mod tests {
         assert_eq!((c.recordings().len(), c.asks_for_room().storage.count), (3, 2));
         c.note(|s| s.limits_lost = true).unwrap();
         assert_eq!(c.asks_for_room(), RoomAsked::default());
+    }
+
+    #[test]
+    fn a_yes_goes_with_the_limit_it_was_for() {
+        let (dir, c) = crowded();
+        say_yes(&c);
+        drop(c);
+        let file = dir.path().join("data/settings.json");
+        rewrite(file, |t| t.replace("\"storage_limit_gb\": 50", "\"storage_limit_gb\": \"x\""));
+        let c = reopen(&dir);
+        assert!(c.settings().limits_lost);
+        lock(&c.library).pretend_size(60_000_000_000);
+        c.accept_library().unwrap();
+        c.enforce_limit();
+        assert_eq!((kinds(&c), c.asks_for_room().storage.count), ((3, 3), 2));
+    }
+
+    #[test]
+    fn a_yes_does_not_count_for_recordings_from_before() {
+        let (dir, _) = damaged(|text| text.into());
+        let c = open(&dir.path().join("new data"), &dir.path().join("usual")).unwrap();
+        say_yes(&c);
+        let videos = Some(dir.path().join("videos"));
+        let _ = c.update_settings(Settings { recordings_dir: videos, ..c.settings() });
+        c.accept_library().unwrap();
+        lock(&c.library).pretend_size(60_000_000_000);
+        c.enforce_limit();
+        assert_eq!((c.recordings().len(), c.asks_for_room().storage.count), (3, 2));
+    }
+
+    #[test]
+    fn highlights_that_wait_for_an_answer_are_asked_about_first() {
+        let (dir, c) = crowded();
+        let path = dir.path().join("videos/Clip 2026-01-01 00-00-00 highlight 4.mp4");
+        fs::write(&path, "x").unwrap();
+        lock(&c.library).add_highlight(&path, "1 kill", 1_000, true).unwrap();
+        assert_eq!((c.asks_for_room().storage.count, c.asks_for_room().highlights.count), (2, 0));
+        c.keep_undecided().unwrap();
+        assert_eq!(c.asks_for_room().highlights.count, 3);
+    }
+
+    #[test]
+    fn another_folder_gets_a_drive_warning_of_its_own() {
+        let (dir, c, _) = controller();
+        c.look_at_drive(Some(9_000_000_000));
+        c.close_drive_warning().unwrap();
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        c.update_settings(Settings { recordings_dir: Some(other), ..c.settings() }).unwrap();
+        c.look_at_drive(Some(8_000_000_000));
+        assert!(c.warns_of_drive());
     }
 
     #[test]

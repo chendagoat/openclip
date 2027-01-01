@@ -22,7 +22,7 @@
 </script>
 
 <Ask label={question} {onlater}>
-  <p class="over">{over} openclip deletes nothing until you say so.</p>
+  <p class="over">{over} openclip deletes none of them until you say so.</p>
   <Confirm
     {question}
     {effect}
