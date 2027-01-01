@@ -18,15 +18,15 @@ export const bytesFor = (seconds: number, s: Pick<Settings, "bitrate_kbps">) =>
   seconds * s.bitrate_kbps * 125;
 
 /** What each setting does in practice, as it is set now. */
-export function effects(s: Settings, used: number) {
+export function effects(s: Settings, used: number, highlighted = "") {
   const hour = size(bytesFor(3600, s));
   const clip = size(bytesFor(s.buffer_seconds, s));
   return {
     length: `Each clip reaches back ${spoken(s.buffer_seconds)} and takes about ${clip}. The recorder uses that much memory while it's on.`,
     launch: s.start_buffer_on_launch
       ? "You can save a clip as soon as openclip is open."
-      : s.cs2_highlights
-        ? "Nothing is held, and no clip can be saved, until you turn the recorder on or open CS2."
+      : highlighted
+        ? `Nothing is held, and no clip can be saved, until you turn the recorder on or open ${highlighted}.`
         : "Nothing is held, and no clip can be saved, until you turn the recorder on.",
     clipKey: s.clip_hotkey
       ? `Press it in game to keep the last ${spoken(s.buffer_seconds)}.`
@@ -68,15 +68,18 @@ export function effects(s: Settings, used: number) {
     updates: s.check_updates
       ? "Asks GitHub twice a day if there's a newer openclip, and says nothing about you or your clips. You choose when to install it."
       : "You'd only hear about a new version by looking for it yourself.",
+    discord: s.discord_presence
+      ? "While the recorder is on, your Discord profile says you're using openclip and for which game. It shows none of your clips, and Discord has to be open on this computer."
+      : "Discord hears nothing from openclip.",
     limit: s.storage_limit_gb
-      ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. When it's full, the oldest recordings go first. Favorites stay.${s.cs2_highlights ? " Highlights have their own limit under Games." : ""}`
+      ? `Room for about ${spoken(Math.floor((s.storage_limit_gb * 1e9) / bytesFor(3600, s) * 60) * 60)} of footage. When it's full, the oldest recordings go first. Favorites stay.${highlighted ? " Highlights have their own limit under Games." : ""}`
       : `Nothing is ever deleted to make room. You've used ${size(used)} so far.`,
   };
 }
 
-/** How long after a kill its highlight is saved, in seconds. Same rule as `highlights.rs`. */
-export const highlightDelay = (buffer: number) =>
-  Math.max(4, buffer - 5 - Math.min(5, 3 + buffer / 60));
+/** How long after a moment its highlight is saved, in seconds. Same rule as `highlights.rs`. */
+export const highlightDelay = (buffer: number, before: number) =>
+  Math.max(4, buffer - before - Math.min(5, 3 + buffer / 60));
 
 /** What the highlights' own storage limit does. */
 export const highlightLimit = (limitGb: number, used: number) =>
@@ -84,10 +87,25 @@ export const highlightLimit = (limitGb: number, used: number) =>
     ? `You've used ${size(used)}. When it's full, the oldest highlights go first. Favorites stay, and so do your own clips and sessions.`
     : `No highlight is ever deleted to make room. You've used ${size(used)} so far.`;
 
+type Picture = Pick<Settings, "output_height" | "fps" | "bitrate_kbps">;
+
+/** The picture a slow PC can record next to a game, or nothing if it already is that light. The same
+ * as `Settings::lighten`. */
+export function lighter(s: Picture): Picture | undefined {
+  const light = {
+    output_height: Math.min(s.output_height ?? 720, 720),
+    fps: Math.min(s.fps, 30),
+    bitrate_kbps: Math.min(s.bitrate_kbps, 10_000),
+  };
+  const same = light.output_height === s.output_height && light.fps === s.fps && light.bitrate_kbps === s.bitrate_kbps;
+  return same ? undefined : light;
+}
+
 /** What would spoil the next clip, and what to do about it. */
 export function warnings({ status, settings: s }: Pick<Snapshot, "status" | "settings">) {
   const { misses_game, slow, no_microphone, little_space } = status.condition;
-  const list: { strong: string; text: string; screen?: boolean }[] = [];
+  const list: { strong: string; text: string; screen?: boolean; lighter?: Picture }[] = [];
+  const light = lighter(s);
   if (misses_game && s.capture === "game")
     list.push({
       strong: "openclip can't see your game.",
@@ -102,7 +120,10 @@ export function warnings({ status, settings: s }: Pick<Snapshot, "status" | "set
   if (slow)
     list.push({
       strong: "Your PC can't keep up.",
-      text: "Clips stutter. A lower resolution or fewer frames per second in Settings helps, and so does closing other recorders.",
+      text: light
+        ? "Clips stutter. Recording in 720p at 30 frames per second takes far less of it."
+        : "Clips stutter, though openclip already records as lightly as it can. Close other recorders, or lower the game's own settings.",
+      lighter: light,
     });
   if (no_microphone)
     list.push({

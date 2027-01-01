@@ -1,9 +1,9 @@
 use crate::{
     alert, commands,
-    game_reports::{self, Event, GameReports, State},
+    game_reports::{self, Event, GameReports},
     hotkeys,
     media_server::MediaServer,
-    tray, update,
+    presence, tray, update,
 };
 use openclip_core::{controller::Controller, library::Recording, shrink::Cancel};
 use openclip_engine::{ObsRecorder, RecorderConfig};
@@ -92,7 +92,8 @@ pub fn run() {
             commands::toggle_session,
             commands::toggle_recorder,
             commands::change_settings,
-            commands::switch_cs2_highlights,
+            commands::switch_highlights,
+            commands::open_geode,
             commands::close_game_notice,
             commands::close_first_highlights,
             commands::keep_undecided,
@@ -153,6 +154,10 @@ pub fn run() {
             // Looking through Steam's files must not hold up the window.
             std::thread::spawn(move || games.set_up());
             update::watch(app.handle().clone());
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                presence::keep(|| presence::now(&handle.state::<AppState>().controller));
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -319,8 +324,7 @@ fn ask_when_free(app: &AppHandle) {
             std::thread::sleep(Duration::from_secs(3));
         }
         let state = app.state::<AppState>();
-        let playing = state.games.connection().state == State::Connected;
-        if playing || !state.controller.has_something_to_show() {
+        if state.games.is_playing() || !state.controller.has_something_to_show() {
             return; // it comes again after this match, or has been answered
         }
         open_window(&app, false);

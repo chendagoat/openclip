@@ -32,6 +32,8 @@ you never left the game.
 - **Clips** are as long as you like, from 15 seconds to 5 minutes.
 - **Whole matches** work too. <kbd>F9</kbd> records until you press it again, and <kbd>F8</kbd> still saves clips along the way.
 - **Counter-Strike 2 saves itself.** openclip notices when you play it, and keeps every kill as a highlight. Turn that off under **Games** if it isn't for you.
+- **Geometry Dash too, if you like.** Say yes once, and openclip keeps the levels you complete and your new bests from 50%. It needs [Geode](https://geode-sdk.org), the game's mod loader.
+- **Gentle on slower PCs.** **Record lighter** in Settings takes far less of your PC, and openclip offers it if yours can't keep up.
 - **Trim** off the running around. Drag the two handles, mute your microphone if you need to, and save just the good part. The picture stays just as sharp.
 - **Show your friends.** One button makes a version that fits Discord's 10 MB, or 25 MB, and you paste it straight into the chat. Another copies the file as it is.
 - **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones. Highlights have a limit of their own, so they never push out your clips. What you star stays.
@@ -50,8 +52,9 @@ openclip is early. Here's what works right now, and what nobody has tried yet:
   played on it yet.
 - **Linux** passes the same kind of tests on X11. Wayland is untested, and its hotkeys need
   setting up by hand (see [Install](#install)).
-- **Automatic highlights** are new in 0.2.0, for Counter-Strike 2 on Windows. They've been tested with made-up matches more
-  than with real ones. Linux gets them with its next version, and League of Legends is next.
+- **Automatic highlights** work for Counter-Strike 2 on Windows and Linux, and for Geometry Dash on all three. They've been
+  tested with made-up matches more than with real ones, and nobody has played Geometry Dash with openclip yet. League of
+  Legends is next.
 
 ## Install
 
@@ -62,6 +65,7 @@ openclip is early. Here's what works right now, and what nobody has tried yet:
 
 Then turn the recorder on and go play. Nothing is recorded before you do, with one exception: if you play Counter-Strike 2,
 the recorder turns on with the game and off again after it. openclip tells you so the first time, next to the switch for it.
+Every other game does that only after you've said yes.
 
 <details>
 <summary><b>Windows or macOS warns me about it</b></summary>
@@ -126,6 +130,10 @@ clips. You can switch that off in Settings.
 For highlights, openclip adds one small file to Counter-Strike 2's `cfg` folder, `gamestate_integration_openclip.cfg`. It makes
 the game tell openclip, on your own computer, how many kills you have. That's a feature of the game itself: openclip doesn't
 read its memory or change anything else. The file goes when you turn highlights off or uninstall.
+
+Geometry Dash has no such feature, so if you turn it on, openclip adds a small mod of its own for Geode. It tells openclip,
+on your own computer, which level you completed and how far you got. [Its code](mods/geometry-dash) is here too, and it goes
+the same way.
 
 ## Help out
 

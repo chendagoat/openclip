@@ -35,7 +35,7 @@
   {#if first}
     <h2>{title}</h2>
     <p>
-      openclip saved {all === 1 ? "a kill" : "your kills"} while you played. Highlights are with
+      openclip saved {all === 1 ? "a moment" : "your best moments"} while you played. Highlights are with
       your clips, and the oldest make room for new ones.
     </p>
     {#if highlights.length}

@@ -7,6 +7,7 @@ mod commands;
 mod game_reports;
 mod hotkeys;
 mod media_server;
+mod presence;
 mod tray;
 mod update;
 
@@ -15,7 +16,7 @@ fn main() {
         .init();
     // For the uninstaller, which can't look through Steam's folders itself.
     if std::env::args().any(|arg| arg == "--forget-games") {
-        if let Err(e) = game_reports::forget(&game_reports::steam_folders()) {
+        if let Err(e) = game_reports::forget_all(&game_reports::steam_folders()) {
             log::warn!("{e}");
             std::process::exit(1);
         }

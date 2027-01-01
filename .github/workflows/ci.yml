@@ -51,10 +51,37 @@ jobs:
             sleep 2
             cargo test -p openclip-engine --test record --locked -- --ignored --nocapture'
 
+  # openclip's part of Geometry Dash, a mod for its mod loader, Geode. It goes inside every installer.
+  # The action is fixed to one version, because what it builds runs in people's games.
+  geometry-dash-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        with: { path: mods/geometry-dash, combine: true }
+
+  geometry-dash:
+    needs: geometry-dash-build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: geode-sdk/build-geode-mod/combine@dce36b35e1c3d9d8af92347760b12eba3caf4004
+        id: both
+      - run: cp "${{ steps.both.outputs.build-output }}"/*.geode "$RUNNER_TEMP/openclip.geode"
+      - uses: actions/upload-artifact@v4
+        with: { name: geometry-dash, path: '${{ runner.temp }}/openclip.geode', retention-days: 30 }
+
   windows:
+    needs: geometry-dash
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
@@ -72,14 +99,20 @@ jobs:
         run: |
           cygpath -w "$PWD/target/release" >> "$GITHUB_PATH"
           cygpath -w "$PWD/target/installer/tools" >> "$GITHUB_PATH"
+      # Part of openclip is only compiled here, such as looking for Steam in the registry.
+      - run: cargo clippy --workspace --all-targets --release --locked -- -D warnings
       - run: cargo test --workspace --release --locked
       - name: Record a screen
         run: cargo test -p openclip-engine --test record --release --locked -- --ignored --nocapture
 
   linux-packages:
+    needs: geometry-dash
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2
@@ -105,6 +138,7 @@ jobs:
         with: { name: openclip-linux, path: target/release/bundle/linux/*, retention-days: 30 }
 
   macos:
+    needs: geometry-dash
     strategy:
       fail-fast: false
       matrix:
@@ -114,6 +148,9 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-latest' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
+      - name: Get openclip's part of Geometry Dash
+        uses: actions/download-artifact@v4
+        with: { name: geometry-dash, path: target/geometry-dash }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
       - uses: Swatinem/rust-cache@v2

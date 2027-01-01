@@ -17,6 +17,7 @@ To update, run the newer installer. It replaces the app and nothing else, becaus
 |---|---|---|---|
 | The app | `%LOCALAPPDATA%\openclip` | replaced | removed |
 | The file that has Counter-Strike 2 report kills | `gamestate_integration_openclip.cfg` in the game's `cfg` folder | kept | removed |
+| openclip's mod for Geometry Dash, if you turned that on | `chendagoat.openclip.geode` in `geode\mods`, and its address in `geode\config\chendagoat.openclip` | kept | removed |
 | Settings, clip titles, thumbnails | `%APPDATA%\io.github.chendagoat.openclip` | kept | kept, unless you tick the box |
 | Clips, sessions and Discord copies | `Videos\openclip`, or the folder you chose | kept | kept |
 
@@ -28,7 +29,7 @@ What the installer does, all of it:
 - Downloads WebView2 from Microsoft, only if Windows doesn't have it already. It says so when it does.
 
 It doesn't start openclip with Windows. openclip records nothing until you turn the recorder on, except while you play
-Counter-Strike 2. You can turn that off under **Games**.
+Counter-Strike 2, or Geometry Dash if you said yes to it. You can turn that off under **Games**.
 
 To uninstall, open **Settings**, **Apps**, **Installed apps** in Windows, find openclip and choose **Uninstall**. It closes
 openclip first, and your clips stay where they are.
@@ -43,9 +44,9 @@ openclip first, and your clips stay where they are.
 To update, install the newer package or replace the AppImage. Clips are in `openclip` in your videos folder,
 settings in `~/.local/share/io.github.chendagoat.openclip`, and neither is touched.
 
-Before you remove openclip, turn highlights off under **Games**. That takes its file,
-`gamestate_integration_openclip.cfg`, out of Counter-Strike 2's `cfg` folder, which removing the package can't do. Left behind, it
-does nothing.
+Before you remove openclip, run `openclip --forget-games`. That takes its file,
+`gamestate_integration_openclip.cfg`, out of Counter-Strike 2's `cfg` folder, and its mod out of Geometry Dash, which removing the
+package can't do. Left behind, they do nothing.
 
 ## macOS
 
@@ -54,5 +55,14 @@ drag openclip to Applications. **About This Mac** in the Apple menu says which i
 Apple developer account, so the first time macOS refuses to open it: go to **System Settings**, **Privacy &
 Security**, and choose **Open Anyway**. macOS then asks whether openclip may record the screen.
 
+Before you remove openclip, turn off Geometry Dash under **Games** if you had it on, so its mod goes too.
+
 To update, replace the app. Clips are in `Movies/openclip`, settings in
 `~/Library/Application Support/io.github.chendagoat.openclip`, and neither is touched.
+
+## Geometry Dash
+
+openclip hears about your levels from a small mod of its own, and mods for this game need
+[Geode](https://geode-sdk.org/install). Install Geode, open the game with it once, then turn Geometry Dash on under
+**Games** and restart the game. openclip finds the Steam version only. A new version of the game can stop every mod until
+it's updated, this one too.

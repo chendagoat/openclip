@@ -2,10 +2,13 @@
 //! computer that ask for it with a small file in its folder. This reads those reports, and finds
 //! that folder.
 
-use crate::highlights::Kill;
+use crate::{
+    games::Game,
+    highlights::{Moment, What},
+    steam::{self, Install},
+};
 use serde::Deserialize;
 use std::{
-    fs,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -17,7 +20,7 @@ pub const CONFIG_NAME: &str = "gamestate_integration_openclip.cfg";
 /// What the library calls the game.
 pub const NAME: &str = "Counter-Strike 2";
 /// The mode that openclip asks about before it keeps the highlights.
-pub const DEATHMATCH: &str = "deathmatch";
+const DEATHMATCH: &str = "deathmatch";
 
 /// The parts of a report that matter here. Any of them may be missing, as in the game's menu.
 #[derive(Debug, Default, Deserialize)]
@@ -89,7 +92,7 @@ pub struct Detector {
 
 impl Detector {
     /// The kills that happened since the last report. `at` is when this one arrived.
-    pub fn kills(&mut self, report: &Report, at: Instant) -> Vec<Kill> {
+    pub fn kills(&mut self, report: &Report, at: Instant) -> Vec<Moment> {
         let Some((map, now)) = report.own_kills() else {
             // Also while spectating: a grenade that kills after the player has died shows up only
             // when they are back, and by then nobody knows when that was.
@@ -103,7 +106,14 @@ impl Detector {
         };
         // More than a whole lobby between two reports isn't a count of kills.
         let new = usize::try_from(new).unwrap_or(0).min(64);
-        vec![Kill { at, map: map_title(&map.name), mode: map.mode.clone() }; new]
+        let kill = Moment {
+            at,
+            game: Game::Cs2,
+            what: What::Kill,
+            place: map_title(&map.name),
+            ask: map.mode == DEATHMATCH,
+        };
+        vec![kill; new]
     }
 }
 
@@ -151,59 +161,21 @@ pub fn config(port: u16, secret: &str) -> String {
     )
 }
 
-/// Where the game is installed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Game {
-    /// The folder it reads its settings from.
-    pub cfg: PathBuf,
-    /// Steam has a time at which it was last played.
-    pub played: bool,
-}
-
 /// Looks for the game in every library that this Steam folder knows of.
-pub fn find(steam: &Path) -> Option<Game> {
-    let text = |path: PathBuf| fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned());
-    let libraries = text(steam.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
-    std::iter::once(steam.to_owned()).chain(values(&libraries, "path").map(PathBuf::from)).find_map(
-        |library| {
-            let apps = library.join("steamapps");
-            let about = text(apps.join(format!("appmanifest_{STEAM_ID}.acf"))).ok()?;
-            let folder = values(&about, "installdir").next()?;
-            let cfg = apps.join("common").join(folder).join("game/csgo/cfg");
-            let played = values(&about, "LastPlayed").any(|t| t.parse().is_ok_and(|t: u64| t > 0));
-            cfg.is_dir().then_some(Game { cfg, played })
-        },
-    )
+pub fn find(steam: &Path) -> Option<Install> {
+    steam::find(steam, STEAM_ID, |game| cfg(game).is_dir())
 }
 
-/// Every value with this name in one of Steam's own text files, at any depth.
-fn values<'a>(text: &str, name: &'a str) -> impl Iterator<Item = String> + 'a {
-    let mut pairs = Vec::new();
-    let mut key: Option<String> = None;
-    let mut letters = text.chars();
-    while let Some(c) = letters.next() {
-        match c {
-            '"' => {
-                let mut word = String::new();
-                while let Some(c) = letters.next().filter(|&c| c != '"') {
-                    word.extend(if c == '\\' { letters.next() } else { Some(c) });
-                }
-                match key.take() {
-                    Some(key) => pairs.push((key, word)),
-                    None => key = Some(word),
-                }
-            }
-            // What came before was the name of a section.
-            '{' | '}' => key = None,
-            _ => {}
-        }
-    }
-    pairs.into_iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+/// The folder that the game reads its settings from.
+pub fn cfg(game: &Install) -> PathBuf {
+    game.folder.join("game/csgo/cfg")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::steam::values;
+    use std::fs;
 
     const ME: &str = "76561190000000001";
     const FRIEND: &str = "76561190000000002";
@@ -239,8 +211,12 @@ mod tests {
         let mut hear =
             |r: String| detector.kills(&Report::read(r.as_bytes(), "secret").unwrap(), at);
         hear(live(0));
-        let kill = Kill { at, map: "Mirage".into(), mode: "competitive".into() };
-        assert_eq!(hear(live(1)), [kill]);
+        let kill =
+            Moment { at, game: Game::Cs2, what: What::Kill, place: "Mirage".into(), ask: false };
+        assert_eq!(hear(live(1)), std::slice::from_ref(&kill));
+        let deathmatch = |kills| live(kills).replace("competitive", "deathmatch");
+        hear(deathmatch(1));
+        assert_eq!(hear(deathmatch(2)), [Moment { ask: true, ..kill }]);
     }
 
     #[test]
@@ -356,9 +332,14 @@ mod tests {
         know(&steam, &other);
         assert_eq!(find(&steam), None);
         let cfg = install(&other, "1767200000");
-        assert_eq!(find(&steam), Some(Game { cfg, played: true }));
+        let found = find(&steam).unwrap();
+        assert_eq!((super::cfg(&found), found.played), (cfg, true));
         let cfg = install(&steam, "0");
-        assert_eq!(find(&steam), Some(Game { cfg, played: false }));
+        let found = find(&steam).unwrap();
+        assert_eq!((super::cfg(&found), found.played), (cfg.clone(), false));
+        // What stays behind when a game moves to another library doesn't hide it there.
+        fs::remove_dir_all(&cfg).unwrap();
+        assert!(find(&steam).is_some_and(|game| game.played));
     }
 
     #[test]

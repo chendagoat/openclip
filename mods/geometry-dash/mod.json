@@ -1,0 +1,16 @@
+{
+	"geode": "6.2.1",
+	"gd": {
+		"win": "2.2091",
+		"mac": "2.2091"
+	},
+	"id": "chendagoat.openclip",
+	"name": "openclip",
+	"version": "1.0.0",
+	"developer": "chendagoat",
+	"description": "Has openclip save a clip when you complete a level or get a new best.",
+	"links": {
+		"homepage": "https://github.com/chendagoat/openclip",
+		"source": "https://github.com/chendagoat/openclip"
+	}
+}

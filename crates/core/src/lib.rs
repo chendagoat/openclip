@@ -2,12 +2,15 @@
 
 pub mod controller;
 pub mod cs2;
+pub mod games;
+pub mod geometry_dash;
 pub mod highlights;
 pub mod library;
 pub mod media;
 mod moving;
 pub mod settings;
 pub mod shrink;
+pub mod steam;
 
 mod store;
 

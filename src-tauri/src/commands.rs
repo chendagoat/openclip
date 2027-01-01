@@ -3,11 +3,12 @@
 use crate::{
     app::{self, Action, AppState, Moving, Problems},
     game_reports::Connection,
-    hotkeys,
+    hotkeys, presence,
     update::{self, Update},
 };
 use openclip_core::{
     controller::{keep_outside, Moved, Status},
+    games::Game,
     library::Recording,
     media::Levels,
     settings::{Microphone, Settings},
@@ -46,8 +47,8 @@ pub struct Snapshot {
     /// The same for the highlights' own limit, with those that wait for an answer.
     highlight_bytes: u64,
     undecided: Amount,
-    /// Whether any game that openclip knows runs on this system.
-    games: bool,
+    /// The games that openclip knows and that run on this system.
+    games: Vec<Connection>,
     media_url: String,
     /// The same for thumbnails.
     thumbnails_url: String,
@@ -62,7 +63,8 @@ pub struct Snapshot {
     elsewhere: usize,
     /// How far along moving them is, from 0 to 1, if they are being moved.
     moving: Option<f64>,
-    cs2: Connection,
+    /// Whether openclip can show itself on Discord.
+    discord: bool,
 }
 
 #[tauri::command(async)]
@@ -95,7 +97,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         total_bytes,
         highlight_bytes,
         undecided,
-        games: !cfg!(target_os = "macos"),
+        games: state.games.connections(),
         recordings,
         media_url: state.media.url().to_owned(),
         thumbnails_url: state.media.thumbnails_url().to_owned(),
@@ -106,7 +108,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         update: state.update.lock().unwrap().clone(),
         elsewhere: elsewhere.len(),
         moving: state.moving.lock().unwrap().as_ref().map(|m| m.done),
-        cs2: state.games.connection(),
+        discord: presence::is_possible(),
     }
 }
 
@@ -145,10 +147,16 @@ pub fn change_settings(
 }
 
 #[tauri::command(async)]
-pub fn switch_cs2_highlights(app: AppHandle, on: bool) -> Reply<()> {
-    let result = app.state::<AppState>().games.switch(on);
+pub fn switch_highlights(app: AppHandle, game: Game, on: bool) -> Reply<()> {
+    let result = app.state::<AppState>().games.switch(game, on);
     app::changed(&app);
     result
+}
+
+/// Where the mod loader for Geometry Dash comes from. The window can't name a page of its own.
+#[tauri::command(async)]
+pub fn open_geode(app: AppHandle) -> Reply<()> {
+    app.opener().open_url("https://geode-sdk.org/install", None::<&str>).map_err(|e| e.to_string())
 }
 
 /// The player has read that kills are saved and that the recorder turns on with the game.

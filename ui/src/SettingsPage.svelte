@@ -2,8 +2,9 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onDestroy } from "svelte";
   import { api, type Microphone, type Moved, type Settings, type Snapshot } from "./api";
-  import { effects, folderEffect, movedMessage } from "./effects";
+  import { effects, folderEffect, lighter, movedMessage } from "./effects";
   import { duration, hotkey } from "./format";
+  import { highlighted } from "./games";
   import Choice from "./Choice.svelte";
   import Keys from "./Keys.svelte";
   import Limit from "./Limit.svelte";
@@ -21,7 +22,8 @@
   let { snap, attempt, say, onreplay }: Props = $props();
   const s = $derived(snap.settings);
   let listening = $state<"clip_hotkey" | "session_hotkey">();
-  const does = $derived(effects(s, snap.total_bytes));
+  const light = $derived(lighter(s));
+  const does = $derived(effects(s, snap.total_bytes, highlighted(snap)));
 
   const set = (change: Partial<Settings>) => attempt(() => api.changeSettings(change));
 
@@ -195,6 +197,11 @@
         </span>
       </Row>
     {/if}
+    <Row name="On a slower PC" effect={light ? "Records in 720p at 30 frames per second, for a fraction of the work, memory and space." : "openclip records as lightly as it can. Raise anything below if your PC has room to spare."}>
+      <button class="button" disabled={!light} onclick={() => light && set(light)}>
+        {light ? "Record lighter" : "Recording lighter"}
+      </button>
+    </Row>
     <Row name="Resolution" effect={does.height}>
       <Choice
         label="Resolution"
@@ -369,6 +376,15 @@
         {/if}
       </div>
     </Row>
+    {#if snap.discord}
+      <Row name="Show on Discord" effect={does.discord}>
+        <Switch
+          label="Show on Discord"
+          checked={s.discord_presence}
+          onchange={(discord_presence) => set({ discord_presence })}
+        />
+      </Row>
+    {/if}
     <Row name="Tour" effect="Points out each button again, one at a time.">
       <button class="button" onclick={onreplay}>Replay tour</button>
     </Row>
@@ -379,7 +395,8 @@
   <p class="mono muted encoder">Encoder {snap.status.encoder}</p>
   {#if snap.status.encoder === "obs_x264"}
     <p class="muted encoder">
-      Your processor does the recording, which games need too. If your graphics card can record, a
+      Your processor does the recording, which games need too. Record lighter, under Picture, takes the
+      least of it. If your graphics card can record, a
       newer driver may bring that back.
     </p>
   {/if}

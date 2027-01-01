@@ -47,13 +47,28 @@ export interface Settings {
   started: boolean;
   toured: boolean;
   wayland_token: string | null;
-  /** Changed with `switchCs2`. Null if the player never decided and doesn't seem to play it. */
+  /** Changed with `switchHighlights`. Null if the player never decided and doesn't seem to play it. */
   readonly cs2_highlights: boolean | null;
+  /** The same for Geometry Dash, which openclip only asks about. */
+  readonly geometry_dash_highlights: boolean | null;
   /** The player has read the notice, or used the switch. */
   readonly cs2_told: boolean;
   /** The player has been shown their first highlights. */
   readonly cs2_shown: boolean;
   highlight_limit_gb: number;
+  /** Show on Discord that openclip is on, and for which game. */
+  discord_presence: boolean;
+}
+
+export type GameId = "cs2" | "geometry_dash";
+
+/** How it's going with one of the games that openclip knows. */
+export interface Connection {
+  game: GameId;
+  state: "off" | "waiting" | "connected" | "closed";
+  problem: string | null;
+  /** The player has it, and hasn't said whether openclip should save highlights of it. */
+  offer: boolean;
 }
 
 /** What keeps recordings from turning out well while the recorder runs. */
@@ -91,9 +106,10 @@ export interface Snapshot {
   highlight_bytes: number;
   /** Highlights from Deathmatch that wait for an answer. */
   undecided: Amount;
-  /** Whether a game that openclip knows runs on this system. */
-  games: boolean;
-  cs2: { state: "off" | "waiting" | "connected" | "closed"; problem: string | null };
+  /** The games that openclip knows and that run on this system. */
+  games: Connection[];
+  /** Whether openclip can show itself on Discord. */
+  discord: boolean;
   media_url: string;
   thumbnails_url: string;
   has_ffmpeg: boolean;
@@ -139,7 +155,8 @@ export const api = {
   toggleRecorder: () => invoke("toggle_recorder"),
   /** Changes only what is given, so it can't undo a change the window hasn't heard of yet. */
   changeSettings: (changes: Partial<Settings>) => invoke("change_settings", { changes }),
-  switchCs2: (on: boolean) => invoke("switch_cs2_highlights", { on }),
+  switchHighlights: (game: GameId, on: boolean) => invoke("switch_highlights", { game, on }),
+  openGeode: () => invoke("open_geode"),
   closeGameNotice: () => invoke("close_game_notice"),
   closeFirstHighlights: () => invoke("close_first_highlights"),
   keepUndecided: () => invoke("keep_undecided"),

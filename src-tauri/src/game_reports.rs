@@ -1,16 +1,20 @@
-//! Listens to what Counter-Strike 2 reports about the match, and has the controller record and
-//! save highlights to go with it. The reports hold Steam IDs and names, so none is ever logged.
+//! Listens to what games report about how it's going, and has the controller record and save
+//! highlights to go with it. The reports can hold Steam IDs and names, so none is ever logged.
 
 use crate::media_server::random_token;
 use openclip_core::{
     controller::Controller,
-    cs2::{self, Detector, Game, Report},
+    cs2::{self, Detector},
+    games::Game,
+    geometry_dash,
+    steam::Install,
 };
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     fs,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -25,18 +29,25 @@ use tiny_http::{Method, Request, Response, Server};
 /// systems hand out to other programs.
 pub const PORT: u16 = 31730;
 const LARGEST_REPORT: u64 = 1_000_000;
-/// The game sends one report at a time. More than a few are from something else.
+/// Where the mod in Geometry Dash reports to. CS2 has the rest.
+const GEOMETRY_DASH: &str = "/geometry-dash";
+/// openclip's part of Geometry Dash, which is built by itself. Empty if it wasn't.
+const GEOMETRY_DASH_MOD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openclip.geode"));
+/// A game sends one report at a time. More than a few are from something else.
 const MOST_AT_ONCE: usize = 16;
-/// The game reports at least every 10 seconds, so after this long it has been closed.
+/// Every game reports at least every 10 seconds, so after this long it has been closed.
 const CLOSED_AFTER: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_millis(500);
 
-/// What the window says about the game.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// What the window says about a game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Connection {
+    pub game: Game,
     pub state: State,
     /// Why highlights can't be saved, or couldn't the last time.
     pub problem: Option<String>,
+    /// The player has it, and hasn't said whether openclip should save highlights of it.
+    pub offer: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -75,9 +86,15 @@ pub struct GameReports {
     port: u16,
     notify: Notify,
     listener: Mutex<Option<Listener>>,
-    state: Arc<Mutex<State>>,
-    problem: Mutex<Option<String>>,
+    states: States,
+    problems: Mutex<HashMap<Game, String>>,
+    /// Games that openclip found and could ask about.
+    found: Mutex<Vec<Game>>,
+    geometry_dash_mod: &'static [u8],
 }
+
+/// Games that are missing here haven't reported since openclip started.
+type States = Arc<Mutex<HashMap<Game, State>>>;
 
 impl GameReports {
     pub fn new(
@@ -92,43 +109,70 @@ impl GameReports {
             port,
             notify: Arc::new(notify),
             listener: Mutex::default(),
-            state: Arc::default(),
-            problem: Mutex::default(),
+            states: States::default(),
+            problems: Mutex::default(),
+            found: Mutex::default(),
+            geometry_dash_mod: GEOMETRY_DASH_MOD,
         }
     }
 
-    pub fn connection(&self) -> Connection {
-        let on = self.controller.settings().cs2_highlights == Some(true);
+    /// How it's going with every game that runs on this system.
+    pub fn connections(&self) -> Vec<Connection> {
+        let games = Game::ALL.into_iter().filter(|game| game.runs_here());
+        games.map(|game| self.connection(game)).collect()
+    }
+
+    pub fn connection(&self, game: Game) -> Connection {
+        let setting = self.controller.settings().highlights(game);
+        let on = setting == Some(true);
+        let state = self.states.lock().unwrap().get(&game).copied().unwrap_or(State::Waiting);
+        let problem = self.problems.lock().unwrap().get(&game).cloned();
+        let cutting = || self.controller.highlight_problem().filter(|_| on);
         Connection {
-            state: if on { *self.state.lock().unwrap() } else { State::Off },
-            problem: self
-                .problem
-                .lock()
-                .unwrap()
-                .clone()
-                .or_else(|| self.controller.highlight_problem()),
+            game,
+            state: if on { state } else { State::Off },
+            problem: problem.or_else(cutting),
+            offer: setting.is_none() && self.found.lock().unwrap().contains(&game),
         }
+    }
+
+    /// Whether any game is open now.
+    pub fn is_playing(&self) -> bool {
+        self.connections().iter().any(|c| c.state == State::Connected)
     }
 
     /// To be called once, when openclip starts. Turns highlights on for people who play CS2 and
-    /// haven't decided about it.
+    /// haven't decided about it. The other games are only noted, for the window to ask about.
     pub fn set_up(&self) {
-        let result = match self.controller.settings().cs2_highlights {
-            Some(false) => return,
-            Some(true) => self.refresh(),
-            None => match self.find() {
-                Some(game) if game.played && self.controller.has_ffmpeg() => self.turn_on(&game),
-                _ => return,
-            },
-        };
-        self.note(&result);
+        for game in Game::ALL.into_iter().filter(|game| game.runs_here()) {
+            let result = match self.controller.settings().highlights(game) {
+                Some(false) => continue,
+                // They stay on even if something is missing now, and openclip listens all the same.
+                Some(true) => self.listen().and_then(|()| self.connect(game)),
+                None => match self.find(game) {
+                    Some(at) if at.played && self.controller.has_ffmpeg() => match game {
+                        Game::Cs2 => self.turn_on(game),
+                        Game::GeometryDash => {
+                            if geometry_dash::geode(&at).is_some()
+                                && !self.geometry_dash_mod.is_empty()
+                            {
+                                self.found.lock().unwrap().push(game);
+                            }
+                            continue;
+                        }
+                    },
+                    _ => continue,
+                },
+            };
+            self.note(game, &result);
+        }
         (self.notify)(Event::Changed);
     }
 
     /// The player's own switch.
-    pub fn switch(&self, on: bool) -> Result<(), String> {
-        let result = if on { self.switch_on() } else { self.switch_off() };
-        self.note(&result);
+    pub fn switch(&self, game: Game, on: bool) -> Result<(), String> {
+        let result = if on { self.switch_on(game) } else { self.switch_off(game) };
+        self.note(game, &result);
         result
     }
 
@@ -144,58 +188,82 @@ impl GameReports {
         }
     }
 
-    fn note(&self, result: &Result<(), String>) {
-        if let Err(e) = result {
-            log::warn!("CS2 highlights: {e}");
-        }
-        *self.problem.lock().unwrap() = result.clone().err();
+    fn note(&self, game: Game, result: &Result<(), String>) {
+        let mut problems = self.problems.lock().unwrap();
+        match result {
+            Ok(()) => problems.remove(&game),
+            Err(e) => {
+                log::warn!("highlights of {}: {e}", game.name());
+                problems.insert(game, e.clone())
+            }
+        };
     }
 
-    fn find(&self) -> Option<Game> {
-        self.steam.iter().find_map(|steam| cs2::find(steam))
+    fn find(&self, game: Game) -> Option<Install> {
+        self.steam.iter().find_map(|steam| find(game, steam))
     }
 
-    fn switch_on(&self) -> Result<(), String> {
+    fn switch_on(&self, game: Game) -> Result<(), String> {
         if !self.controller.has_ffmpeg() {
             return Err("ffmpeg, which cuts the highlights, wasn't found".into());
         }
-        let game = self.find().ok_or(NOT_FOUND)?;
-        self.turn_on(&game)?;
-        // What it does stands next to the switch.
-        self.controller.set_cs2_told().map_err(|e| e.to_string())
+        self.turn_on(game)?;
+        if game == Game::Cs2 {
+            // What it does stands next to the switch.
+            self.controller.set_cs2_told().map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
-    fn turn_on(&self, game: &Game) -> Result<(), String> {
-        self.listen()?;
-        self.write_config(game)?;
-        self.controller.set_cs2_highlights(true).map_err(|e| {
-            let _ = fs::remove_file(game.cfg.join(cs2::CONFIG_NAME));
+    fn turn_on(&self, game: Game) -> Result<(), String> {
+        self.connect(game)?;
+        self.controller.set_highlights(game, true).map_err(|e| {
+            let _ = forget(game, &self.steam);
             e.to_string()
         })
     }
 
     /// Highlights are off whatever happens to the file, which does nothing without openclip.
-    fn switch_off(&self) -> Result<(), String> {
-        self.controller.set_cs2_highlights(false).map_err(|e| e.to_string())?;
-        forget(&self.steam).map_err(|e| format!("highlights are off, but {e}"))
+    fn switch_off(&self, game: Game) -> Result<(), String> {
+        self.controller.set_highlights(game, false).map_err(|e| e.to_string())?;
+        forget(game, &self.steam).map_err(|e| format!("highlights are off, but {e}"))
     }
 
-    /// Highlights are on since an earlier start. They stay on even if something is missing now.
-    fn refresh(&self) -> Result<(), String> {
-        self.listen()?;
-        self.write_config(&self.find().ok_or(NOT_FOUND)?)
-    }
-
-    fn write_config(&self, game: &Game) -> Result<(), String> {
-        let secret = match self.controller.settings().cs2_secret {
-            Some(secret) if !secret.is_empty() => secret,
-            _ => {
-                let secret = random_token().map_err(|e| e.to_string())?;
-                self.controller.set_cs2_secret(&secret).map_err(|e| e.to_string())?;
-                secret
+    /// Listens, and has the game report here.
+    fn connect(&self, game: Game) -> Result<(), String> {
+        let at = self.find(game);
+        let at =
+            || at.ok_or_else(|| format!("{} wasn't found in your Steam libraries", game.name()));
+        match game {
+            Game::Cs2 => {
+                let at = at()?;
+                self.listen()?;
+                self.write_config(&at)
             }
-        };
-        let (path, text) = (game.cfg.join(cs2::CONFIG_NAME), cs2::config(self.port, &secret));
+            Game::GeometryDash => {
+                if self.geometry_dash_mod.is_empty() {
+                    return Err("this openclip was built without its part of Geometry Dash".into());
+                }
+                let geode = geometry_dash::geode(&at()?).ok_or(NO_GEODE)?;
+                self.listen()?;
+                let secret = self.secret()?;
+                geometry_dash::add_mod(&geode, self.geometry_dash_mod, self.port, &secret)
+            }
+        }
+    }
+
+    fn secret(&self) -> Result<String, String> {
+        if let Some(secret) = self.controller.settings().cs2_secret.filter(|s| !s.is_empty()) {
+            return Ok(secret);
+        }
+        let secret = random_token().map_err(|e| e.to_string())?;
+        self.controller.set_cs2_secret(&secret).map_err(|e| e.to_string())?;
+        Ok(secret)
+    }
+
+    fn write_config(&self, game: &Install) -> Result<(), String> {
+        let path = cs2::cfg(game).join(cs2::CONFIG_NAME);
+        let text = cs2::config(self.port, &self.secret()?);
         if fs::read(&path).is_ok_and(|old| old == text.as_bytes()) {
             return Ok(());
         }
@@ -210,29 +278,43 @@ impl GameReports {
         }
         let server = Server::http(("127.0.0.1", self.port)).map_err(|e| {
             format!(
-                "another program may be using 127.0.0.1:{}, where CS2 reports to: {e}",
+                "another program may be using 127.0.0.1:{}, where games report to: {e}",
                 self.port
             )
         })?;
         let server = Arc::new(server);
-        *self.state.lock().unwrap() = State::Waiting;
         let (sender, reports) = mpsc::channel();
         let (from, controller) = (server.clone(), self.controller.clone());
         std::thread::spawn(move || receive(&from, &controller, &sender));
-        let (controller, state) = (self.controller.clone(), self.state.clone());
+        let (controller, states) = (self.controller.clone(), self.states.clone());
         let notify = self.notify.clone();
-        let worker = std::thread::spawn(move || work(&reports, &controller, &state, &notify));
+        let worker = std::thread::spawn(move || work(&reports, &controller, &states, &notify));
         *listener = Some(Listener { server, worker });
         Ok(())
     }
 }
 
-const NOT_FOUND: &str = "Counter-Strike 2 wasn't found in your Steam libraries";
+const NO_GEODE: &str =
+    "Geometry Dash doesn't have Geode, the mod loader that openclip's part of it needs";
+
+enum Report {
+    Cs2(cs2::Report),
+    GeometryDash(geometry_dash::Report),
+}
+
+impl Report {
+    fn game(&self) -> Game {
+        match self {
+            Self::Cs2(_) => Game::Cs2,
+            Self::GeometryDash(_) => Game::GeometryDash,
+        }
+    }
+}
 
 /// A report with the time it came in, or `None` once there will be no more.
 type Message = Option<(Report, Instant)>;
 
-/// Takes reports until the server is told to stop. Nothing slow may happen here, or later kills
+/// Takes reports until the server is told to stop. Nothing slow may happen here, or later moments
 /// would get the wrong time.
 fn receive(server: &Server, controller: &Arc<Controller>, reports: &Sender<Message>) {
     let reading = Arc::new(AtomicUsize::new(0));
@@ -275,20 +357,27 @@ fn read(request: &mut Request, controller: &Controller) -> Result<Report, u16> {
     if body.len() as u64 > LARGEST_REPORT {
         return Err(413);
     }
+    let game = if request.url() == GEOMETRY_DASH { Game::GeometryDash } else { Game::Cs2 };
     let settings = controller.settings();
-    let secret = settings.cs2_secret.filter(|_| settings.cs2_highlights == Some(true));
-    Report::read(&body, &secret.unwrap_or_default()).ok_or(403)
+    let on = settings.highlights(game) == Some(true);
+    let secret = settings.cs2_secret.filter(|_| on).unwrap_or_default();
+    let report = match game {
+        Game::Cs2 => cs2::Report::read(&body, &secret).map(Report::Cs2),
+        Game::GeometryDash => geometry_dash::Report::read(&body, &secret).map(Report::GeometryDash),
+    };
+    report.ok_or(403)
 }
 
-/// Finds the kills in the reports, and twice a second sees to the recorder and the highlights.
+/// Finds the moments in the reports, and twice a second sees to the recorder and the highlights.
 fn work(
     reports: &Receiver<Message>,
     controller: &Controller,
-    state: &Mutex<State>,
+    states: &Mutex<HashMap<Game, State>>,
     notify: &Notify,
 ) {
     let mut detector = Detector::default();
-    let mut last_report = None;
+    let mut last_reports = HashMap::new();
+    let mut playing = None;
     // The player may still have to be asked about this run of the game.
     let mut ran = false;
     loop {
@@ -296,8 +385,11 @@ fn work(
         loop {
             match reports.recv_timeout(check.saturating_duration_since(Instant::now())) {
                 Ok(Some((report, at))) => {
-                    controller.add_kills(detector.kills(&report, at));
-                    last_report = Some(at);
+                    last_reports.insert(report.game(), at);
+                    controller.add_moments(match &report {
+                        Report::Cs2(report) => detector.kills(report, at),
+                        Report::GeometryDash(report) => report.moment(at).into_iter().collect(),
+                    });
                 }
                 Err(RecvTimeoutError::Timeout) => break,
                 Ok(None) | Err(RecvTimeoutError::Disconnected) => return,
@@ -306,19 +398,18 @@ fn work(
                 break;
             }
         }
-        let on = controller.settings().cs2_highlights == Some(true);
-        let open = on && is_open(last_report, Instant::now());
-        if !open && last_report.take().is_some() {
+        let (settings, now) = (controller.settings(), Instant::now());
+        last_reports
+            .retain(|&game, &mut at| settings.highlights(game) == Some(true) && is_open(at, now));
+        if !last_reports.contains_key(&Game::Cs2) {
             detector = Detector::default();
         }
-        let new = match (open, *state.lock().unwrap()) {
-            (true, _) => State::Connected,
-            (false, State::Connected) => State::Closed,
-            (false, old) => old,
-        };
+        // The same one for as long as it's open, even if there is another.
+        let is_open = |game: &Game| last_reports.contains_key(game);
+        playing = playing.filter(is_open).or_else(|| Game::ALL.into_iter().find(is_open));
         let problem = controller.highlight_problem();
-        let mut changed = std::mem::replace(&mut *state.lock().unwrap(), new) != new;
-        let followed = controller.follow_game(open, crate::hotkeys::is_wayland());
+        let mut changed = note_states(&mut states.lock().unwrap(), &last_reports);
+        let followed = controller.follow_game(playing, crate::hotkeys::is_wayland());
         changed |= !controller.save_highlights().is_empty();
         changed |= controller.highlight_problem() != problem;
         match followed {
@@ -326,10 +417,10 @@ fn work(
             Ok(switched) if switched || changed => tell(notify, Event::Changed),
             Ok(_) => {}
         }
-        // With a long buffer, the last kills are saved minutes after the game was closed.
-        if open {
+        // With a long buffer, the last moments are saved minutes after the game was closed.
+        if playing.is_some() {
             ran = true;
-        } else if ran && !controller.has_kills_to_save() {
+        } else if ran && !controller.has_moments_to_save() {
             ran = false;
             if controller.has_something_to_show() {
                 tell(notify, Event::Ask);
@@ -338,31 +429,63 @@ fn work(
     }
 }
 
+/// Returns whether any of them is new.
+fn note_states(states: &mut HashMap<Game, State>, open: &HashMap<Game, Instant>) -> bool {
+    let before = states.clone();
+    for (game, state) in states.iter_mut() {
+        if !open.contains_key(game) {
+            *state = State::Closed;
+        }
+    }
+    states.extend(open.keys().map(|&game| (game, State::Connected)));
+    *states != before
+}
+
 /// Doesn't wait for the window and the tray. While openclip quits, they wait for the worker.
 fn tell(notify: &Notify, event: Event) {
     let notify = notify.clone();
     std::thread::spawn(move || notify(event));
 }
 
-fn is_open(last_report: Option<Instant>, now: Instant) -> bool {
-    last_report.is_some_and(|at| now.saturating_duration_since(at) < CLOSED_AFTER)
+fn is_open(last_report: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_report) < CLOSED_AFTER
 }
 
-/// Removes the file that [`GameReports`] adds to the game's folder, and nothing else.
-pub fn forget(steam: &[PathBuf]) -> Result<(), String> {
-    for game in steam.iter().filter_map(|steam| cs2::find(steam)) {
-        let path = game.cfg.join(cs2::CONFIG_NAME);
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("{} couldn't be removed: {e}", path.display()));
+fn find(game: Game, steam: &Path) -> Option<Install> {
+    match game {
+        Game::Cs2 => cs2::find(steam),
+        Game::GeometryDash => geometry_dash::find(steam),
+    }
+}
+
+/// Removes what [`GameReports`] adds to the folders of every game, and nothing else.
+pub fn forget_all(steam: &[PathBuf]) -> Result<(), String> {
+    Game::ALL.into_iter().map(|game| forget(game, steam)).fold(Ok(()), Result::and)
+}
+
+fn forget(game: Game, steam: &[PathBuf]) -> Result<(), String> {
+    for at in steam.iter().filter_map(|steam| find(game, steam)) {
+        match game {
+            Game::Cs2 => {
+                let path = cs2::cfg(&at).join(cs2::CONFIG_NAME);
+                match fs::remove_file(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("{} couldn't be removed: {e}", path.display()));
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
+            Game::GeometryDash => {
+                if let Some(geode) = geometry_dash::geode(&at) {
+                    geometry_dash::remove_mod(&geode)?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// The folders that Steam may be installed in. CS2 doesn't run on macOS.
+/// The folders that Steam may be installed in.
 pub fn steam_folders() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
@@ -383,8 +506,11 @@ pub fn steam_folders() -> Vec<PathBuf> {
         .map(|folder| home.join(folder))
         .into()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    Vec::new()
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        home.map(|home| home.join("Library/Application Support/Steam")).into_iter().collect()
+    }
 }
 
 #[cfg(test)]
@@ -394,7 +520,7 @@ mod tests {
         controller::{Recorder, RecorderResult},
         settings::{Microphone, Settings},
     };
-    use std::{io::Write, net::TcpStream, path::Path};
+    use std::{io::Write, net::TcpStream};
     use tempfile::TempDir;
 
     const NAME: &str = "Somebody";
@@ -406,6 +532,10 @@ mod tests {
         controller: Arc<Controller>,
         games: GameReports,
         port: u16,
+    }
+
+    fn idle(state: State) -> Connection {
+        Connection { game: Game::Cs2, state, problem: None, offer: false }
     }
 
     fn free_port() -> u16 {
@@ -448,7 +578,7 @@ mod tests {
 
         fn wait_for(&self, state: State) {
             let since = Instant::now();
-            while self.games.connection().state != state {
+            while self.games.connection(Game::Cs2).state != state {
                 assert!(since.elapsed() < Duration::from_secs(5), "never {state:?}");
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -468,8 +598,12 @@ mod tests {
     }
 
     fn send(port: u16, method: &str, body: &str) -> String {
+        send_to("/", port, method, body)
+    }
+
+    fn send_to(path: &str, port: u16, method: &str, body: &str) -> String {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let head = format!("{method} / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n");
+        let head = format!("{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n");
         // A body that is refused halfway may end the connection while it is still being sent.
         let _ = write!(socket, "{head}Content-Length: {}\r\n\r\n{body}", body.len());
         let mut reply = Vec::new();
@@ -482,14 +616,14 @@ mod tests {
     #[test]
     fn turns_on_for_people_who_play() {
         let pc = pc("1767200000");
-        assert_eq!(pc.games.connection(), Connection::default());
+        assert_eq!(pc.games.connection(Game::Cs2), idle(State::Off));
         pc.games.set_up();
         assert_eq!(pc.on(), Some(true));
         assert!(!pc.controller.settings().cs2_told);
         let secret = pc.controller.settings().cs2_secret.unwrap();
         assert_eq!(secret.len(), 64);
         assert_eq!(fs::read_to_string(pc.config()).unwrap(), cs2::config(pc.port, &secret));
-        assert_eq!(pc.games.connection(), Connection { state: State::Waiting, problem: None });
+        assert_eq!(pc.games.connection(Game::Cs2), idle(State::Waiting));
     }
 
     #[test]
@@ -501,39 +635,39 @@ mod tests {
         assert!(TcpStream::connect(("127.0.0.1", never.port)).is_err());
 
         let refused = pc("1767200000");
-        refused.games.switch(false).unwrap();
+        refused.games.switch(Game::Cs2, false).unwrap();
         refused.games.set_up();
         assert!(refused.on() == Some(false) && !refused.config().exists());
 
         let without = tempfile::tempdir().unwrap();
         let (games, _) = start(without.path(), free_port());
         games.set_up();
-        assert_eq!(games.connection(), Connection::default());
-        assert_eq!(games.switch(true).unwrap_err(), NOT_FOUND);
+        assert_eq!(games.connection(Game::Cs2), idle(State::Off));
+        assert!(games.switch(Game::Cs2, true).unwrap_err().contains("wasn't found"));
     }
 
     #[test]
     fn the_switch_adds_and_removes_the_file() {
         let pc = pc("0");
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         assert!(pc.config().is_file() && pc.controller.settings().cs2_told);
         let secret = pc.controller.settings().cs2_secret;
-        pc.games.switch(false).unwrap();
+        pc.games.switch(Game::Cs2, false).unwrap();
         assert!(!pc.config().exists() && pc.on() == Some(false));
-        assert_eq!(pc.games.connection().state, State::Off);
-        pc.games.switch(false).unwrap();
-        pc.games.switch(true).unwrap();
+        assert_eq!(pc.games.connection(Game::Cs2).state, State::Off);
+        pc.games.switch(Game::Cs2, false).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         assert!(pc.config().is_file() && pc.controller.settings().cs2_secret == secret);
     }
 
     #[test]
     fn uninstalling_takes_the_file_and_leaves_the_switch() {
         let pc = pc("0");
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         let steam = [pc.dir.path().join("nowhere"), pc.dir.path().join("Steam")];
-        forget(&steam).unwrap();
+        forget_all(&steam).unwrap();
         assert!(!pc.config().exists() && pc.on() == Some(true));
-        forget(&steam).unwrap();
+        forget_all(&steam).unwrap();
         // Installing openclip again brings it back.
         pc.games.set_up();
         assert!(pc.config().is_file());
@@ -542,7 +676,7 @@ mod tests {
     #[test]
     fn a_file_that_is_gone_or_old_is_written_again() {
         let pc = pc("0");
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         let text = fs::read_to_string(pc.config()).unwrap();
         for old in [None, Some("old")] {
             fs::remove_file(pc.config()).unwrap();
@@ -552,11 +686,13 @@ mod tests {
             pc.games.set_up();
             assert_eq!(fs::read_to_string(pc.config()).unwrap(), text);
         }
-        // The game was removed.
+        // The game was removed. It may still be open, or come back.
+        pc.games.close();
         fs::remove_file(pc.dir.path().join("Steam/steamapps/appmanifest_730.acf")).unwrap();
         pc.games.set_up();
         assert_eq!(pc.on(), Some(true));
-        assert_eq!(pc.games.connection().problem.as_deref(), Some(NOT_FOUND));
+        assert_eq!(pc.report(1), "200");
+        assert!(pc.games.connection(Game::Cs2).problem.unwrap().contains("wasn't found"));
     }
 
     #[test]
@@ -565,10 +701,10 @@ mod tests {
         // A folder can't be written to or removed like a file.
         fs::create_dir(pc.config()).unwrap();
         pc.games.set_up();
-        let problem = pc.games.connection().problem.unwrap();
+        let problem = pc.games.connection(Game::Cs2).problem.unwrap();
         assert!(pc.on().is_none() && problem.contains(cs2::CONFIG_NAME), "{problem}");
-        assert!(pc.games.switch(true).is_err() && pc.on().is_none());
-        let problem = pc.games.switch(false).unwrap_err();
+        assert!(pc.games.switch(Game::Cs2, true).is_err() && pc.on().is_none());
+        let problem = pc.games.switch(Game::Cs2, false).unwrap_err();
         assert!(pc.on() == Some(false) && problem.contains(cs2::CONFIG_NAME), "{problem}");
     }
 
@@ -578,16 +714,16 @@ mod tests {
         let other = std::net::TcpListener::bind(("127.0.0.1", pc.port)).unwrap();
         pc.games.set_up();
         assert!(pc.on().is_none() && !pc.config().exists());
-        assert!(pc.games.connection().problem.unwrap().contains(&pc.port.to_string()));
+        assert!(pc.games.connection(Game::Cs2).problem.unwrap().contains(&pc.port.to_string()));
         drop(other);
-        pc.games.switch(true).unwrap();
-        assert_eq!(pc.games.connection().problem, None);
+        pc.games.switch(Game::Cs2, true).unwrap();
+        assert_eq!(pc.games.connection(Game::Cs2).problem, None);
     }
 
     #[test]
     fn listens_only_to_the_game() {
         let pc = pc("0");
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         assert_eq!(post(pc.port, &body("wrong", 1)), "403");
         assert_eq!(post(pc.port, "{\"player\":"), "403");
         assert_eq!(post(pc.port, ""), "403");
@@ -596,22 +732,22 @@ mod tests {
         // The connection may be cut before the answer is read.
         assert!(["413", ""].contains(&post(pc.port, &large).as_str()));
         std::thread::sleep(CHECK_EVERY * 2);
-        assert_eq!(pc.games.connection().state, State::Waiting);
+        assert_eq!(pc.games.connection(Game::Cs2).state, State::Waiting);
 
         assert_eq!(pc.report(1), "200");
         pc.wait_for(State::Connected);
-        pc.games.switch(false).unwrap();
+        pc.games.switch(Game::Cs2, false).unwrap();
         assert_eq!(pc.report(2), "403");
         // On again, but the game hasn't reported since.
         std::thread::sleep(CHECK_EVERY * 2);
-        pc.games.switch(true).unwrap();
-        assert_eq!(pc.games.connection().state, State::Closed);
+        pc.games.switch(Game::Cs2, true).unwrap();
+        assert_eq!(pc.games.connection(Game::Cs2).state, State::Closed);
     }
 
     #[test]
     fn nothing_of_a_report_is_kept() {
         let pc = pc("0");
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         pc.report(1);
         pc.report(2);
         pc.wait_for(State::Connected);
@@ -680,7 +816,7 @@ mod tests {
     fn quitting_right_after_a_kill_keeps_it() {
         let pc = pc("0");
         let film = film(pc.dir.path());
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         // The reports come first, as when the game was open before openclip.
         pc.report(6);
         pc.wait_for(State::Connected);
@@ -705,7 +841,7 @@ mod tests {
         let (sender, events) = mpsc::channel();
         let sender = Mutex::new(sender);
         games.notify = Arc::new(move |event| sender.lock().unwrap().send(event).unwrap());
-        games.switch(true).unwrap();
+        games.switch(Game::Cs2, true).unwrap();
         games.controller.set_recorder(Box::new(Film(dir.path().join("film.mp4"))));
         let secret = games.controller.settings().cs2_secret.unwrap();
         let deathmatch = |kills| body(&secret, kills).replace("casual", "deathmatch");
@@ -714,7 +850,7 @@ mod tests {
         post(port, &deathmatch(1));
         std::thread::sleep(CHECK_EVERY * 2);
         assert!(events.try_iter().all(|event| event == Event::Changed));
-        games.switch(false).unwrap(); // as if it had been closed
+        games.switch(Game::Cs2, false).unwrap(); // as if it had been closed
         std::thread::sleep(CHECK_EVERY * 4);
         let asked = events.try_iter().filter(|event| *event == Event::Ask).count();
         assert_eq!((asked, games.controller.undecided().len()), (1, 1));
@@ -726,7 +862,7 @@ mod tests {
         let dir = pc("0").dir;
         let (mut games, port) = start(dir.path(), free_port());
         games.notify = Arc::new(|_| std::thread::sleep(Duration::from_secs(8)));
-        games.switch(true).unwrap();
+        games.switch(Game::Cs2, true).unwrap();
         let secret = games.controller.settings().cs2_secret.unwrap();
         post(port, &body(&secret, 1));
         std::thread::sleep(CHECK_EVERY * 2);
@@ -738,7 +874,7 @@ mod tests {
     #[test]
     fn a_program_that_stalls_holds_up_nobody() {
         let pc = pc("0");
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         let mut stalled = TcpStream::connect(("127.0.0.1", pc.port)).unwrap();
         write!(stalled, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5000\r\n\r\n{{").unwrap();
         std::thread::sleep(Duration::from_millis(200));
@@ -755,7 +891,7 @@ mod tests {
     #[test]
     fn closing_frees_the_address() {
         let pc = pc("0");
-        pc.games.switch(true).unwrap();
+        pc.games.switch(Game::Cs2, true).unwrap();
         let since = Instant::now();
         pc.games.close();
         pc.games.close();
@@ -770,14 +906,95 @@ mod tests {
     #[test]
     fn a_minute_without_reports_means_closed() {
         let at = Instant::now();
-        assert!(!is_open(None, at));
-        assert!(is_open(Some(at), at + Duration::from_secs(59)));
-        assert!(!is_open(Some(at), at + Duration::from_secs(60)));
+        assert!(is_open(at, at + Duration::from_secs(59)));
+        assert!(!is_open(at, at + Duration::from_secs(60)));
     }
 
     #[test]
     fn steam_folders_can_be_looked_up() {
         // Whatever there is on this computer, it is no error.
         assert!(steam_folders().iter().all(|folder| folder.is_absolute()));
+    }
+
+    /// Installs Geometry Dash too, with its mod loader, and with a mod that openclip could add.
+    fn with_geometry_dash(pc: &mut Pc) -> PathBuf {
+        pc.games.geometry_dash_mod = b"the mod";
+        let apps = pc.dir.path().join("Steam/steamapps");
+        let geode = apps.join("common/Geometry Dash/geode");
+        fs::create_dir_all(&geode).unwrap();
+        let about = r#""AppState" { "installdir" "Geometry Dash" "LastPlayed" "1767200000" }"#;
+        fs::write(apps.join("appmanifest_322170.acf"), about).unwrap();
+        geode
+    }
+
+    #[test]
+    fn asks_about_geometry_dash_before_anything_is_added() {
+        let mut pc = pc("0");
+        let geode = with_geometry_dash(&mut pc);
+        pc.games.set_up();
+        let now = || pc.games.connection(Game::GeometryDash);
+        assert!(now().offer && now().state == State::Off);
+        assert_eq!(fs::read_dir(&geode).unwrap().count(), 0);
+        assert!(TcpStream::connect(("127.0.0.1", pc.port)).is_err());
+
+        pc.games.switch(Game::GeometryDash, false).unwrap();
+        assert!(!now().offer);
+        pc.games.switch(Game::GeometryDash, true).unwrap();
+        assert!(!now().offer && now().state == State::Waiting && now().problem.is_none());
+        assert_eq!(fs::read(geode.join("mods/chendagoat.openclip.geode")).unwrap(), b"the mod");
+        let secret = pc.controller.settings().cs2_secret.unwrap();
+        let address = geode.join("config/chendagoat.openclip/address.txt");
+        assert_eq!(fs::read_to_string(&address).unwrap(), format!("{} {secret}\n", pc.port));
+        assert_eq!(pc.on(), None, "CS2 has a switch of its own");
+
+        forget_all(&[pc.dir.path().join("Steam")]).unwrap();
+        assert!(
+            !address.exists()
+                && pc.controller.settings().highlights(Game::GeometryDash) == Some(true)
+        );
+    }
+
+    #[test]
+    fn says_what_geometry_dash_is_missing() {
+        let mut pc = pc("0");
+        let geode = with_geometry_dash(&mut pc);
+        fs::remove_dir(&geode).unwrap();
+        pc.games.set_up();
+        assert!(!pc.games.connection(Game::GeometryDash).offer);
+        let switch = |pc: &Pc| pc.games.switch(Game::GeometryDash, true).unwrap_err();
+        assert_eq!(switch(&pc), NO_GEODE);
+        assert_eq!(pc.games.connection(Game::GeometryDash).problem.as_deref(), Some(NO_GEODE));
+        assert_eq!(pc.games.connection(Game::Cs2).problem, None);
+        pc.games.geometry_dash_mod = b"";
+        assert!(switch(&pc).contains("built without"));
+    }
+
+    #[test]
+    fn a_completed_level_becomes_a_highlight() {
+        let mut pc = pc("0");
+        with_geometry_dash(&mut pc);
+        let film = film(pc.dir.path());
+        pc.games.switch(Game::GeometryDash, true).unwrap();
+        pc.controller.set_recorder(Box::new(Film(film)));
+        let secret = pc.controller.settings().cs2_secret.unwrap();
+        let tell = |secret: &str, what: &str| {
+            let body = format!(r#"{{"token":"{secret}",{what}}}"#);
+            send_to(GEOMETRY_DASH, pc.port, "POST", &body)
+        };
+        assert_eq!(tell("wrong", r#""event":"open""#), "403");
+        // CS2's highlights are off, so its reports are refused.
+        assert_eq!(pc.report(1), "403");
+        assert_eq!(tell(&secret, r#""event":"open""#), "200");
+        std::thread::sleep(CHECK_EVERY * 3);
+        assert!(pc.games.is_playing() && pc.controller.status().buffering);
+        assert_eq!(pc.controller.open_game(), Some(Game::GeometryDash));
+        assert_eq!(tell(&secret, r#""event":"best","level":"Bloodbath","percent":12"#), "200");
+        assert_eq!(tell(&secret, r#""event":"complete","level":"Stereo Madness""#), "200");
+        pc.games.close();
+        pc.controller.stop().unwrap();
+        let list = pc.controller.recordings();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Completed Stereo Madness");
+        assert_eq!(list[0].game.as_deref(), Some("Geometry Dash"));
     }
 }

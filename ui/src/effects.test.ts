@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Settings, Snapshot } from "./api";
-import { discord, effects, folderEffect, highlightDelay, highlightLimit, movedMessage, spoken, warnings } from "./effects";
+import { discord, effects, folderEffect, highlightDelay, highlightLimit, lighter, movedMessage, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -27,11 +27,16 @@ test("the numbers follow the settings", () => {
   expect(effects({ ...settings, game_audio: false }, 0).game).toBe("Clips are silent.");
 });
 
-test("says that CS2 turns the recorder on too", () => {
+test("says which games turn the recorder on too", () => {
   expect(effects(settings, 0).launch).not.toContain("CS2");
-  const on = effects({ ...settings, cs2_highlights: true }, 0);
-  expect(on.launch).toContain("or open CS2");
+  const on = effects(settings, 0, "CS2 or Geometry Dash");
+  expect(on.launch).toContain("or open CS2 or Geometry Dash");
   expect(on.limit).toContain("under Games");
+});
+
+test("Discord hears nothing until it may", () => {
+  expect(effects(settings, 0).discord).toContain("hears nothing");
+  expect(effects({ ...settings, discord_presence: true }, 0).discord).toContain("for which game");
 });
 
 test("warns about what would spoil the next clip", () => {
@@ -51,6 +56,14 @@ test("warns about what would spoil the next clip", () => {
   expect(said({ slow: true, little_space: 0 })).toHaveLength(2);
 });
 
+test("a slower PC gets a lighter picture, and never a heavier one", () => {
+  const usual = { output_height: null, fps: 60, bitrate_kbps: 20_000 };
+  const light = { output_height: 720, fps: 30, bitrate_kbps: 10_000 };
+  expect(lighter(usual)).toEqual(light);
+  expect(lighter(light)).toBeUndefined();
+  expect(lighter({ output_height: 480, fps: 60, bitrate_kbps: 4_000 })).toEqual({ output_height: 480, fps: 30, bitrate_kbps: 4_000 });
+});
+
 test("the game alone", () => {
   const s = { ...settings, only_game_audio: true, capture: "game" } as Settings;
   expect(effects(s, 0).game).toContain("only the game");
@@ -58,7 +71,8 @@ test("the game alone", () => {
 });
 
 test("how late highlights are saved", () => {
-  expect([15, 30, 300].map(highlightDelay)).toEqual([6.75, 21.5, 290]);
+  expect([15, 30, 300].map((b) => highlightDelay(b, 5))).toEqual([6.75, 21.5, 290]);
+  expect([highlightDelay(30, 15), highlightDelay(5, 5)]).toEqual([11.5, 4]);
 });
 
 test("says what the highlights' limit does", () => {

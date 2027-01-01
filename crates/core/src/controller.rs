@@ -2,8 +2,8 @@
 //! here, from any thread.
 
 use crate::{
-    cs2,
-    highlights::{Kill, Play, Plays},
+    games::Game,
+    highlights::{Moment, Play, Plays},
     library::{self, Kind, Library, Recording},
     media::{Ffmpeg, Levels, Sound},
     moving,
@@ -15,10 +15,7 @@ use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
-        Mutex, MutexGuard, PoisonError, TryLockError,
-    },
+    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -150,7 +147,8 @@ pub struct Controller {
     last_recovery: Mutex<Option<Instant>>,
     retry: Mutex<Retry>,
     watch: Mutex<Watch>,
-    game_open: AtomicBool,
+    /// The game that is open now, if highlights of it are on.
+    open_game: Mutex<Option<Game>>,
     /// What is played during the session. It may be closed by the time the session ends.
     session_game: Mutex<Option<String>>,
     /// Thumbnails are made one at a time, so opening a long library doesn't take over the computer.
@@ -160,7 +158,7 @@ pub struct Controller {
     /// Held while a clip or a copy is written, and while recordings are moved. Two that are written
     /// at once could pick the same name, and a file that is being read can't be moved.
     exporting: Mutex<()>,
-    /// Kills that are still to be saved.
+    /// Moments that are still to be saved.
     plays: Mutex<Plays>,
     /// Held while highlights are saved and cut, so whoever waits for it loses none. Never to be
     /// waited for while holding the recorder, because saving takes that second.
@@ -202,7 +200,7 @@ impl Controller {
             last_recovery: Mutex::default(),
             retry: Mutex::default(),
             watch: Mutex::default(),
-            game_open: AtomicBool::new(false),
+            open_game: Mutex::default(),
             session_game: Mutex::default(),
             settings: Mutex::new(settings),
             library: Mutex::new(Library::open(&data_dir.join("library.json"))?),
@@ -272,11 +270,18 @@ impl Controller {
         if lock(&self.status).buffering {
             return Ok(());
         }
-        let settings = self.settings();
+        let mut settings = self.settings();
         r.configure(&settings, &self.recordings_dir());
-        // A kill can come in while the recorder stops. What it remembers from now on isn't of it.
+        // A moment can come in while the recorder stops. What it remembers from now on isn't of it.
         self.forget_plays();
         r.start().map_err(Error::Recorder)?;
+        if let Some(lighter) = self.lighter_at_first(r.encoder().as_deref()) {
+            log::info!("the processor has to record, so the picture is lighter from the start");
+            r.stop().map_err(Error::Recorder)?;
+            r.configure(&lighter, &self.recordings_dir());
+            r.start().map_err(Error::Recorder)?;
+            settings = lighter;
+        }
         lock(&self.retry).at = None;
         *lock(&self.watch) = Watch::default();
         *lock(&self.recording_since) = Some(Instant::now());
@@ -289,6 +294,24 @@ impl Controller {
             ..Default::default()
         };
         Ok(())
+    }
+
+    /// Without a graphics card that can record, the processor has to, which the game needs too. So the
+    /// first time the recorder is on, such a computer gets a picture it can keep up with, unless
+    /// someone has chosen another.
+    fn lighter_at_first(&self, encoder: Option<&str>) -> Option<Settings> {
+        let mut settings = lock(&self.settings);
+        if settings.picture() != Settings::default().picture() {
+            return None; // chosen before openclip kept note of that
+        }
+        if encoder != Some(PROCESSOR) || settings.started || settings.picture_chosen {
+            return None;
+        }
+        settings.lighten();
+        if let Err(e) = settings.save(&self.data_dir.join("settings.json")) {
+            log::warn!("could not note down the lighter picture: {e}");
+        }
+        Some(settings.clone())
     }
 
     /// Returns the session's file if stopping ended one. Whatever happens, the recorder is off.
@@ -335,14 +358,19 @@ impl Controller {
     ///
     /// `asks_for_screen` is for systems that ask which screen to record, unless they remember it.
     /// That question would cover the game.
-    pub fn follow_game(&self, open: bool, asks_for_screen: bool) -> Result<bool> {
-        self.game_open.store(self.game_is_on(open), SeqCst);
+    pub fn follow_game(&self, open: Option<Game>, asks_for_screen: bool) -> Result<bool> {
+        let now = self.with_highlights(open);
+        let before = std::mem::replace(&mut *lock(&self.open_game), now);
+        if now.is_some() && before.is_some() && now != before {
+            // What the player decided about one game isn't meant for the next.
+            lock(&self.game).leave_off = false;
+        }
         let wanted = || self.wanted_by_game(open, asks_for_screen);
         match wanted() {
             Some(true) => self.start_for_game(wanted),
             Some(false) => self.stop_for_game(wanted),
             None => {
-                if !self.game_is_on(open) {
+                if self.with_highlights(open).is_none() {
                     lock(&self.game).leave_off = false;
                 }
                 Ok(false)
@@ -379,20 +407,23 @@ impl Controller {
         Ok(stopped)
     }
 
-    fn game_is_on(&self, open: bool) -> bool {
-        open && lock(&self.settings).cs2_highlights == Some(true)
+    fn with_highlights(&self, open: Option<Game>) -> Option<Game> {
+        open.filter(|&game| lock(&self.settings).highlights(game) == Some(true))
     }
 
     /// Whether the recorder should go on or off because of the game. `None` leaves it as it is.
-    fn wanted_by_game(&self, open: bool, asks_for_screen: bool) -> Option<bool> {
+    fn wanted_by_game(&self, open: Option<Game>, asks_for_screen: bool) -> Option<bool> {
         let status = self.status();
         let settings = self.settings();
+        let open = self.with_highlights(open);
         let game = lock(&self.game);
-        if !self.game_is_on(open) {
+        let Some(open) = open else {
             // A session goes on to its end, and then this is asked again.
             return (game.owns_recorder && !status.session).then_some(false);
-        }
-        let may_start = settings.cs2_told
+        };
+        // CS2 turns itself on, so the player has to have heard of it. The others are their choice.
+        let told = open != Game::Cs2 || settings.cs2_told;
+        let may_start = told
             && status.ready
             && !status.buffering
             && !game.owns_recorder
@@ -537,7 +568,7 @@ impl Controller {
             }
         }
         now.blind = !r.sees_picture();
-        let expected = settings.capture == CaptureMode::Screen || self.game_open.load(SeqCst);
+        let expected = settings.capture == CaptureMode::Screen || lock(&self.open_game).is_some();
         // A game takes a while to show its first picture.
         watch.unseen = if now.blind && expected { watch.unseen + 1 } else { 0 };
         now.misses_game = watch.unseen >= 4;
@@ -567,7 +598,7 @@ impl Controller {
         now.little_space = free.map(|free| free / 50_000_000 * 50_000_000);
 
         // A screen that has gone to sleep can't be seen either, and nobody wants a noise for that.
-        let in_game = self.game_open.load(SeqCst);
+        let in_game = lock(&self.open_game).is_some();
         let alarm = (in_game && now.misses_game && !before.misses_game)
             || (now.no_microphone && !before.no_microphone)
             || (now.little_space.is_some() && before.little_space.is_none());
@@ -615,17 +646,22 @@ impl Controller {
 
     /// A game that openclip hears from is known even if the whole screen is recorded.
     fn game_in(&self, r: &dyn Recorder) -> Option<String> {
-        r.game().or_else(|| self.game_open.load(SeqCst).then(|| cs2::NAME.to_owned()))
+        r.game().or_else(|| lock(&self.open_game).map(|game| game.name().to_owned()))
     }
 
-    /// Notes down kills, to be saved a little later together with what comes after them. They are
+    /// The game that is open now, if highlights of it are on.
+    pub fn open_game(&self) -> Option<Game> {
+        *lock(&self.open_game)
+    }
+
+    /// Notes down moments, to be saved a little later together with what comes after them. They are
     /// lost if they weren't recorded.
-    pub fn add_kills(&self, mut kills: Vec<Kill>) {
+    pub fn add_moments(&self, mut moments: Vec<Moment>) {
         if self.status().buffering && self.has_ffmpeg() {
-            // Reports wait while the recorder starts, so a kill can be older than the recording.
+            // Reports wait while the recorder starts, so a moment can be older than the recording.
             let since = *lock(&self.recording_since);
-            kills.retain(|k| since.is_some_and(|since| k.at >= since));
-            lock(&self.plays).add(kills);
+            moments.retain(|m| since.is_some_and(|since| m.at >= since));
+            lock(&self.plays).add(moments);
         }
     }
 
@@ -640,7 +676,7 @@ impl Controller {
         let result = self.with_recorder(|r| {
             // Waiting for the recorder takes a while, and it may have been turned off since.
             if self.highlights_are_due() {
-                uncut = self.save_plays(r, |plays, ends| plays.take(ends));
+                uncut = self.save_plays(r, |plays, ends| plays.take(ends, self.buffer()));
             }
             Ok(())
         });
@@ -655,10 +691,13 @@ impl Controller {
     }
 
     fn highlights_are_due(&self) -> bool {
-        // What the recorder runs with, which the settings may be ahead of during a session.
-        let buffer = lock(&self.recording_with).buffer_seconds;
-        let due = lock(&self.plays).due(Duration::from_secs(buffer.into()));
+        let due = lock(&self.plays).due(self.buffer());
         due.is_some_and(|due| Instant::now() >= due)
+    }
+
+    /// How far back the recorder remembers, which the settings may be ahead of during a session.
+    fn buffer(&self) -> Duration {
+        Duration::from_secs(lock(&self.recording_with).buffer_seconds.into())
     }
 
     /// Saves every play there is, because the recorder is about to stop.
@@ -670,13 +709,13 @@ impl Controller {
             self.forget_plays();
             return None;
         }
-        self.save_plays(r, Plays::take_all)
+        self.save_plays(r, |plays, ends| plays.take_all(ends, self.buffer()))
     }
 
     fn forget_plays(&self) {
         let lost = lock(&self.plays).clear();
         if lost > 0 {
-            log::warn!("{lost} kills were not saved, because recording had ended");
+            log::warn!("{lost} moments were not saved, because recording had ended");
         }
     }
 
@@ -690,8 +729,8 @@ impl Controller {
         let saved = self.check_space().and_then(|()| r.save_clip().map_err(Error::Recorder));
         if saved.is_err() {
             // The footage of the one that was due is gone before another try. The others get one.
-            let lost = lock(&self.plays).drop_oldest();
-            log::warn!("{lost} kills were not saved");
+            let lost = lock(&self.plays).drop_oldest(self.buffer());
+            log::warn!("{lost} moments were not saved");
         }
         let uncut = saved.and_then(|(path, ends)| {
             let plays = take(&mut lock(&self.plays), ends);
@@ -778,10 +817,9 @@ impl Controller {
         let (start, end) = (place(play.start), place(play.end));
         ffmpeg.trim(&uncut.path, &output, start, end)?;
         let duration = ffmpeg.duration_ms(&output).unwrap_or(end - start);
-        let undecided = play.mode == cs2::DEATHMATCH;
         let mut library = lock(&self.library);
-        let id = library.add_highlight(&output, &play.title(), duration, undecided)?.id;
-        library.set_game(id, Some(cs2::NAME.to_owned()))
+        let id = library.add_highlight(&output, &play.title(), duration, play.ask)?.id;
+        library.set_game(id, Some(play.game.name().to_owned()))
     }
 
     fn note_highlight_problem(&self, e: &Error) {
@@ -803,8 +841,8 @@ impl Controller {
         self.recordings().iter().any(|r| r.undecided || (first && r.is_highlight()))
     }
 
-    /// Whether kills are still to be saved.
-    pub fn has_kills_to_save(&self) -> bool {
+    /// Whether moments are still to be saved.
+    pub fn has_moments_to_save(&self) -> bool {
         !lock(&self.plays).is_empty()
     }
 
@@ -878,9 +916,11 @@ impl Controller {
             let mut new = edit(&settings)?.sanitized();
             // The window may not have heard yet of what the recorder noted down here.
             new.started |= settings.started;
+            new.picture_chosen = settings.picture_chosen || new.picture() != settings.picture();
             new.wayland_token = settings.wayland_token.clone();
             // These go together with the file in the game's folder, and have methods of their own.
             new.cs2_highlights = settings.cs2_highlights;
+            new.geometry_dash_highlights = settings.geometry_dash_highlights;
             new.cs2_told = settings.cs2_told;
             new.cs2_shown = settings.cs2_shown;
             new.cs2_secret = settings.cs2_secret.clone();
@@ -902,9 +942,12 @@ impl Controller {
         self.apply_settings()
     }
 
-    /// Notes down that CS2 highlights are on or off.
-    pub fn set_cs2_highlights(&self, on: bool) -> Result<()> {
-        self.note(|s| s.cs2_highlights = Some(on))
+    /// Notes down that highlights of a game are on or off.
+    pub fn set_highlights(&self, game: Game, on: bool) -> Result<()> {
+        self.note(|s| match game {
+            Game::Cs2 => s.cs2_highlights = Some(on),
+            Game::GeometryDash => s.geometry_dash_highlights = Some(on),
+        })
     }
 
     /// Notes down that the player knows that the recorder turns on together with CS2.
@@ -1275,6 +1318,8 @@ const COPIES_STAY: Duration = Duration::from_secs(24 * 3600);
 const CUTS_TAKE_AT_MOST: Duration = Duration::from_secs(30);
 
 /// Follows the name of a file that highlights are cut from. The library doesn't list ".part" files.
+/// What OBS calls the encoder that runs on the processor.
+const PROCESSOR: &str = "obs_x264";
 const UNCUT: &str = " uncut.part.mp4";
 
 /// Only for names that nobody but openclip gives: people keep files of their own in this folder.
@@ -1324,7 +1369,7 @@ fn records_differently(a: &Settings, b: &Settings) -> bool {
     let recording = |s: &Settings| {
         (
             s.recordings_dir.clone(),
-            (s.buffer_seconds, s.fps, s.bitrate_kbps, s.output_height),
+            (s.buffer_seconds, s.picture()),
             (s.capture, s.game_audio, s.microphone),
             s.game_audio && s.capture == CaptureMode::Game && s.only_game_audio,
             s.microphone.then(|| s.microphone_device.clone()),
@@ -1345,6 +1390,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::highlights::What;
     use std::sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
         Arc,
@@ -1362,6 +1408,7 @@ mod tests {
         refuses: Arc<AtomicBool>,
         blind: Arc<AtomicBool>,
         late: Arc<AtomicBool>,
+        encoder: Option<String>,
         /// What every clip holds. Empty files would do for anything that isn't cut.
         video: Option<PathBuf>,
         starts: Arc<Mutex<Vec<Settings>>>,
@@ -1429,7 +1476,7 @@ mod tests {
             lock(&self.game).clone()
         }
         fn encoder(&self) -> Option<String> {
-            Some("fake".into())
+            Some(self.encoder.clone().unwrap_or("fake".into()))
         }
         fn wayland_token(&self) -> Option<String> {
             Some("token".into())
@@ -1748,6 +1795,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_whose_processor_records_begins_with_a_lighter_picture() {
+        let run = |before: Settings, encoder: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            before.save(&dir.path().join("data/settings.json")).unwrap();
+            let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+            let fake = Fake { encoder: Some(encoder.into()), ..Default::default() };
+            let starts = fake.starts.clone();
+            c.set_recorder(Box::new(fake));
+            c.start().unwrap();
+            let used = starts.lock().unwrap().last().unwrap().clone();
+            assert_eq!(used.picture(), c.settings().picture());
+            // And it stays as the player sets it from then on.
+            c.change_settings(changes(r#"{"fps":120}"#)).unwrap();
+            c.stop().unwrap();
+            c.start().unwrap();
+            assert_eq!(c.settings().fps, 120);
+            used.picture()
+        };
+        let usual = Settings::default().picture();
+        assert_eq!(run(Settings::default(), PROCESSOR), (Some(720), 30, 10_000));
+        assert_eq!(run(Settings::default(), "h264_texture_amf"), usual);
+        let chosen = Settings { output_height: Some(1080), ..Default::default() };
+        assert_eq!(run(chosen.clone(), PROCESSOR), chosen.picture());
+        assert_eq!(run(Settings { started: true, ..Default::default() }, PROCESSOR), usual);
+        assert_eq!(run(Settings { picture_chosen: true, ..Default::default() }, PROCESSOR), usual);
+    }
+
+    #[test]
     fn changes_wait_for_the_session_and_then_apply() {
         let (_dir, c, starts) = controller();
         c.toggle_session().unwrap();
@@ -1890,7 +1965,7 @@ mod tests {
         let microphone_device = Some(Microphone { id: "yeti".into(), name: "Yeti".into() });
         let settings = Settings { microphone: true, microphone_device, ..c.settings() };
         c.update_settings(settings).unwrap();
-        c.set_cs2_highlights(true).unwrap();
+        c.set_highlights(Game::Cs2, true).unwrap();
         assert_eq!(c.check_condition(), Checked::default(), "the recorder is off");
         c.start().unwrap();
         let look = || (c.check_condition().alarm, c.status().condition);
@@ -1904,14 +1979,14 @@ mod tests {
             let (alarm, now) = look();
             assert!(!alarm && now.blind && !now.misses_game);
         }
-        c.follow_game(true, false).unwrap();
+        c.follow_game(Some(Game::Cs2), false).unwrap();
         let alarms = (0..8).filter(|_| look().0).count();
         assert!(alarms == 1 && c.status().condition.misses_game);
         blind.store(false, SeqCst);
         assert!(!look().1.misses_game);
 
         // A sleeping screen is no reason for a noise.
-        c.follow_game(false, false).unwrap();
+        c.follow_game(None, false).unwrap();
         let whole = Settings { capture: CaptureMode::Screen, microphone: false, ..c.settings() };
         c.update_settings(whole).unwrap();
         c.start().unwrap();
@@ -1991,27 +2066,28 @@ mod tests {
     }
 
     /// As if everything had been recorded for a while.
-    fn add(c: &Controller, kills: Vec<Kill>) {
+    fn add(c: &Controller, kills: Vec<Moment>) {
         if let Some(since) = &mut *lock(&c.recording_since) {
             *since = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         }
-        c.add_kills(kills);
+        c.add_moments(kills);
     }
 
     #[test]
     fn a_kill_from_before_the_recording_is_ignored() {
         let (_dir, c, _) = filming();
         c.start().unwrap();
-        c.add_kills(vec![kill(1, "competitive")]);
+        c.add_moments(vec![kill(1, "competitive")]);
         assert!(lock(&c.plays).is_empty());
-        c.add_kills(vec![kill(0, "competitive")]);
+        c.add_moments(vec![kill(0, "competitive")]);
         assert!(!lock(&c.plays).is_empty());
     }
 
     /// A kill that happened this many seconds ago.
-    fn kill(ago: u64, mode: &str) -> Kill {
+    fn kill(ago: u64, mode: &str) -> Moment {
         let at = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
-        Kill { at, map: "Mirage".into(), mode: mode.into() }
+        let ask = mode == "deathmatch";
+        Moment { at, game: Game::Cs2, what: What::Kill, place: "Mirage".into(), ask }
     }
 
     fn files(dir: &TempDir) -> Vec<String> {
@@ -2032,7 +2108,7 @@ mod tests {
         assert!(files(&dir).is_empty());
         lock(&c.plays).clear();
 
-        add(&c, vec![kill(22, "competitive"), kill(20, "competitive"), kill(10, "casual")]);
+        add(&c, vec![kill(22, "competitive"), kill(20, "competitive"), kill(10, "competitive")]);
         let made = c.save_highlights();
         let titles: Vec<_> = made.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(titles, ["2 kills on Mirage", "1 kill on Mirage"]);
@@ -2250,13 +2326,15 @@ mod tests {
     #[test]
     fn the_window_cannot_change_what_belongs_to_the_game() {
         let (dir, c, _) = controller();
-        c.set_cs2_highlights(false).unwrap();
+        c.set_highlights(Game::Cs2, false).unwrap();
         c.set_cs2_secret("mine").unwrap();
-        let change =
-            r#"{"cs2_highlights":true,"cs2_told":true,"cs2_shown":true,"cs2_secret":"x","fps":30}"#;
+        let change = r#"{"cs2_highlights":true,"geometry_dash_highlights":true,"cs2_told":true,"cs2_shown":true,"cs2_secret":"x","fps":30}"#;
         c.change_settings(changes(change)).unwrap();
         c.update_settings(Settings::default()).unwrap();
-        let read = |s: Settings| (s.cs2_highlights, s.cs2_told, s.cs2_secret);
+        let read = |s: Settings| {
+            assert_eq!(s.geometry_dash_highlights, None);
+            (s.cs2_highlights, s.cs2_told, s.cs2_secret)
+        };
         assert_eq!(read(c.settings()), (Some(false), false, Some("mine".into())));
         assert!(!c.settings().cs2_shown);
         c.set_cs2_told().unwrap();
@@ -2302,7 +2380,7 @@ mod tests {
     /// Somebody who plays CS2, knows what openclip does then, and has never used the recorder.
     fn player() -> (TempDir, Controller, Arc<AtomicBool>) {
         let (dir, c, broken) = filming();
-        c.set_cs2_highlights(true).unwrap();
+        c.set_highlights(Game::Cs2, true).unwrap();
         c.set_cs2_told().unwrap();
         (dir, c, broken)
     }
@@ -2310,14 +2388,14 @@ mod tests {
     #[test]
     fn the_recorder_comes_and_goes_with_the_game() {
         let (dir, c, _) = player();
-        assert!(!c.follow_game(false, false).unwrap());
-        assert!(c.follow_game(true, false).unwrap() && c.status().buffering);
-        assert!(!c.follow_game(true, false).unwrap());
+        assert!(!c.follow_game(None, false).unwrap());
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap() && c.status().buffering);
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
         add(&c, vec![kill(3, "competitive")]);
-        assert!(c.follow_game(false, false).unwrap() && !c.status().buffering);
+        assert!(c.follow_game(None, false).unwrap() && !c.status().buffering);
         assert_eq!(c.recordings().len(), 1);
         // The next time it is opened.
-        assert!(c.follow_game(true, false).unwrap() && c.status().buffering);
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap() && c.status().buffering);
         c.save_clip().unwrap();
         drop(c);
         let c = Controller::open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
@@ -2328,81 +2406,81 @@ mod tests {
     fn a_game_waits_until_openclip_has_loaded() {
         let dir = tempfile::tempdir().unwrap();
         let c = Controller::open(dir.path(), dir.path()).unwrap();
-        c.set_cs2_highlights(true).unwrap();
+        c.set_highlights(Game::Cs2, true).unwrap();
         c.set_cs2_told().unwrap();
-        assert!(!c.follow_game(true, false).unwrap());
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
         c.set_recorder(Box::new(Fake::default()));
-        assert!(c.follow_game(true, false).unwrap());
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap());
     }
 
     #[test]
     fn nothing_records_for_a_game_before_the_player_knows() {
         let (_dir, c, _) = filming();
-        assert!(!c.follow_game(true, false).unwrap());
-        c.set_cs2_highlights(true).unwrap();
-        assert!(!c.follow_game(true, false).unwrap());
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
+        c.set_highlights(Game::Cs2, true).unwrap();
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
         c.set_cs2_told().unwrap();
-        assert!(c.follow_game(true, false).unwrap());
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap());
         // Turning highlights off is like closing the game.
-        c.set_cs2_highlights(false).unwrap();
-        assert!(c.follow_game(true, false).unwrap() && !c.status().buffering);
-        assert!(!c.follow_game(true, false).unwrap());
+        c.set_highlights(Game::Cs2, false).unwrap();
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap() && !c.status().buffering);
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
     }
 
     #[test]
     fn a_recorder_that_the_player_turned_on_stays_on() {
         let (_dir, c, _) = player();
         c.start().unwrap();
-        assert!(!c.follow_game(true, false).unwrap());
-        assert!(!c.follow_game(false, false).unwrap());
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
+        assert!(!c.follow_game(None, false).unwrap());
         assert!(c.status().buffering);
         // Also if the game did, and the player turned it off and on again.
         c.stop().unwrap();
-        c.follow_game(false, false).unwrap();
-        assert!(c.follow_game(true, false).unwrap());
+        c.follow_game(None, false).unwrap();
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap());
         c.stop().unwrap();
         c.start().unwrap();
-        assert!(!c.follow_game(false, false).unwrap());
+        assert!(!c.follow_game(None, false).unwrap());
         assert!(c.status().buffering);
     }
 
     #[test]
     fn a_recorder_that_the_player_turned_off_stays_off() {
         let (_dir, c, _) = player();
-        c.follow_game(true, false).unwrap();
+        c.follow_game(Some(Game::Cs2), false).unwrap();
         c.stop().unwrap();
         for _ in 0..3 {
-            assert!(!c.follow_game(true, false).unwrap());
+            assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
         }
         assert!(!c.status().buffering);
-        c.follow_game(false, false).unwrap();
-        assert!(c.follow_game(true, false).unwrap());
+        c.follow_game(None, false).unwrap();
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap());
     }
 
     #[test]
     fn a_session_outlasts_the_game() {
         let (_dir, c, _) = player();
-        c.follow_game(true, false).unwrap();
+        c.follow_game(Some(Game::Cs2), false).unwrap();
         c.toggle_session().unwrap();
-        assert!(!c.follow_game(false, false).unwrap());
+        assert!(!c.follow_game(None, false).unwrap());
         assert!(c.status().session);
         // Opened and closed again in the meantime.
-        assert!(!c.follow_game(true, false).unwrap());
-        assert!(!c.follow_game(false, false).unwrap());
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
+        assert!(!c.follow_game(None, false).unwrap());
         c.toggle_session().unwrap();
-        assert!(c.follow_game(false, false).unwrap() && !c.status().buffering);
+        assert!(c.follow_game(None, false).unwrap() && !c.status().buffering);
     }
 
     #[test]
     fn a_game_keeps_the_recorder_through_restarts() {
         let (_dir, c, broken) = player();
-        c.follow_game(true, false).unwrap();
+        c.follow_game(Some(Game::Cs2), false).unwrap();
         broken.store(true, SeqCst);
         assert!(c.check_recorder().unwrap().running);
         broken.store(false, SeqCst);
         c.update_settings(Settings { fps: 30, ..c.settings() }).unwrap();
         assert!(c.status().buffering);
-        assert!(c.follow_game(false, false).unwrap() && !c.status().buffering);
+        assert!(c.follow_game(None, false).unwrap() && !c.status().buffering);
     }
 
     #[test]
@@ -2410,26 +2488,30 @@ mod tests {
         let (_dir, c, _) = player();
         let refuses = Arc::new(AtomicBool::new(true));
         c.set_recorder(Box::new(Fake { refuses: refuses.clone(), ..Default::default() }));
-        assert!(c.follow_game(true, false).unwrap_err().to_string().contains("no encoder"));
+        assert!(c
+            .follow_game(Some(Game::Cs2), false)
+            .unwrap_err()
+            .to_string()
+            .contains("no encoder"));
         refuses.store(false, SeqCst);
-        assert!(!c.follow_game(true, false).unwrap());
-        c.follow_game(false, false).unwrap();
-        assert!(c.follow_game(true, false).unwrap());
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
+        c.follow_game(None, false).unwrap();
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap());
     }
 
     #[test]
     fn the_reason_that_recording_ended_outlasts_the_game() {
         let (_dir, c, broken) = player();
-        c.follow_game(true, false).unwrap();
+        c.follow_game(Some(Game::Cs2), false).unwrap();
         broken.store(true, SeqCst);
         assert!(c.check_recorder().unwrap().running);
         assert!(!c.check_recorder().unwrap().running);
         assert!(c.status().problem.is_some());
-        c.follow_game(false, false).unwrap();
+        c.follow_game(None, false).unwrap();
         assert!(c.status().problem.is_some());
         // And the game no longer has a say in it.
         broken.store(false, SeqCst);
-        assert!(c.follow_game(true, false).unwrap());
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap());
     }
 
     #[test]
@@ -2448,8 +2530,37 @@ mod tests {
     #[test]
     fn no_question_about_the_screen_covers_a_game() {
         let (_dir, c, _) = player();
-        assert!(!c.follow_game(true, true).unwrap());
+        assert!(!c.follow_game(Some(Game::Cs2), true).unwrap());
         c.note(|s| s.wayland_token = Some("screen 1".into())).unwrap();
-        assert!(c.follow_game(true, true).unwrap());
+        assert!(c.follow_game(Some(Game::Cs2), true).unwrap());
+    }
+
+    #[test]
+    fn another_game_is_followed_the_same_way() {
+        let (_dir, c, _) = filming();
+        let game = Game::GeometryDash;
+        // Off until the player turns it on, and another game's switch is no help.
+        c.set_highlights(Game::Cs2, true).unwrap();
+        assert!(!c.follow_game(Some(game), false).unwrap() && c.open_game().is_none());
+        c.set_highlights(game, true).unwrap();
+        assert!(c.follow_game(Some(game), false).unwrap());
+        assert_eq!(c.open_game(), Some(game));
+        add(&c, vec![Moment { game, what: What::Complete, ..kill(14, "competitive") }]);
+        let made = c.save_highlights().remove(0);
+        assert_eq!(
+            (made.title.as_str(), made.game.as_deref()),
+            ("Completed Mirage", Some(game.name()))
+        );
+        // 15 seconds before and 4 after.
+        assert!((18_900..=20_200).contains(&made.duration_ms), "{}", made.duration_ms);
+        // From one game straight to another, the recorder just goes on.
+        c.set_cs2_told().unwrap();
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap() && c.status().buffering);
+        assert!(c.follow_game(None, false).unwrap() && !c.status().buffering);
+        // Turning the recorder off in one game says nothing about the next.
+        assert!(c.follow_game(Some(Game::Cs2), false).unwrap());
+        c.stop().unwrap();
+        assert!(!c.follow_game(Some(Game::Cs2), false).unwrap());
+        assert!(c.follow_game(Some(game), false).unwrap() && c.status().buffering);
     }
 }

@@ -143,6 +143,9 @@ impl Ffmpeg {
             filters.push(format!("scale=-2:{height}"));
         }
         filters.push("format=yuv420p".into());
+        // Half the time on a small processor, and a little softer.
+        let small = std::thread::available_parallelism().is_ok_and(|n| n.get() <= 4);
+        let preset = if small { "faster" } else { "medium" };
         for pass in 1..=2 {
             let mut cmd = self.background_command();
             cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-y"])
@@ -150,7 +153,7 @@ impl Ffmpeg {
                 .arg("-i")
                 .arg(input)
                 .args(["-map", "0:v:0", "-vf", &filters.join(","), "-fps_mode", "passthrough"])
-                .args(["-c:v", "libx264", "-preset", "medium", "-profile:v", "high"])
+                .args(["-c:v", "libx264", "-preset", preset, "-profile:v", "high"])
                 .args(["-b:v", &format!("{}k", plan.video_kbps)])
                 // Only the picture has notes. Newer ffmpegs look for the sound's too.
                 .args(["-pass:v", &pass.to_string(), "-passlogfile:v"])

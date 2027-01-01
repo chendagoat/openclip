@@ -4,11 +4,13 @@
   import { api, type Copied, type Cut, type Recording, type Snapshot } from "./api";
   import { byDay, displayTitle, duration, size } from "./format";
   import { find, gamesIn } from "./find";
+  import { offered } from "./games";
   import { discord, spoken, warnings } from "./effects";
   import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
   import Confirm from "./Confirm.svelte";
   import GameNotice from "./GameNotice.svelte";
+  import GameOffer from "./GameOffer.svelte";
   import GamesPage from "./GamesPage.svelte";
   import Keys from "./Keys.svelte";
   import Menu, { type Item } from "./Menu.svelte";
@@ -45,7 +47,7 @@
   /** The right-click menu of a recording. */
   let menu = $state.raw<{ id: number; x: number; y: number }>();
   /** What the player put off until the window is next opened. */
-  let later = $state({ notice: false, highlights: false });
+  let later = $state({ notice: false, offer: false, highlights: false });
   let deleting = $state(false);
   let renamingId = $state<number>();
   let sought = $state("");
@@ -79,14 +81,15 @@
   // One thing at a time: the tour, the notice, and then the question.
   const calm = $derived(!!snap?.settings.toured && !touring && !open);
   const notice = $derived(!!snap?.settings.cs2_highlights && !snap.settings.cs2_told);
-  const playing = $derived(snap?.cs2.state === "connected");
+  const offer = $derived(snap && offered(snap));
+  const playing = $derived(snap?.games.some((g) => g.state === "connected"));
   $effect(() => {
     if (playing) later.highlights = false; // there is something new to ask about afterwards
   });
   const highlights = $derived(recordings.filter((r) => r.highlight));
   /** The player is shown once what highlights are, after the first game with some. */
   const firstTime = $derived(
-    !!snap?.settings.cs2_highlights &&
+    !!snap?.games.some((g) => g.state !== "off") &&
       !snap.settings.cs2_shown &&
       highlights.length + snap.undecided.count > 0,
   );
@@ -287,7 +290,7 @@
           </button>
         {/each}
         <span class="apart"></span>
-        {#if snap.games}
+        {#if snap.games.length}
           <button aria-current={view === "games" ? "page" : undefined} onclick={() => show("games")}>
             Games
           </button>
@@ -322,7 +325,7 @@
           {#if snap.status.retrying}openclip goes on trying to turn the recorder back on.{/if}
         </div>
       {/if}
-      {#each warnings(snap) as { strong, text, screen } (strong)}
+      {#each warnings(snap) as { strong, text, screen, lighter } (strong)}
         <div class="notice settle" role="status">
           <strong>{strong}</strong>
           {text}
@@ -332,6 +335,11 @@
               onclick={() => attempt(() => api.changeSettings({ capture: "screen" }))}
             >
               Record the whole screen
+            </button>
+          {/if}
+          {#if lighter}
+            <button class="button" onclick={() => attempt(() => api.changeSettings(lighter))}>
+              Record lighter
             </button>
           {/if}
         </div>
@@ -530,6 +538,8 @@
 {#if snap && calm}
   {#if notice && !later.notice}
     <GameNotice {attempt} onlater={() => (later.notice = true)} />
+  {:else if offer && !later.offer}
+    <GameOffer game={offer} {attempt} onlater={() => (later.offer = true)} />
   {:else if (snap.undecided.count || firstTime) && !playing && !later.highlights}
     <AfterGame
       first={firstTime}

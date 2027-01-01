@@ -1,4 +1,4 @@
-use crate::{store, Result};
+use crate::{games::Game, store, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,9 @@ pub struct Settings {
     pub buffer_seconds: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// Someone has chosen how the picture is recorded, or openclip has for a slow PC. Until then
+    /// openclip may.
+    pub picture_chosen: bool,
     /// Height of the video; `None` keeps the screen's own.
     pub output_height: Option<u32>,
     pub capture: CaptureMode,
@@ -51,14 +54,19 @@ pub struct Settings {
     pub toured: bool,
     /// Save every kill in CS2. `None` until the player or openclip has decided.
     pub cs2_highlights: Option<bool>,
+    /// The same for Geometry Dash, which stays `None` until the player has answered.
+    pub geometry_dash_highlights: Option<bool>,
     /// The player knows that the recorder turns on together with CS2.
     pub cs2_told: bool,
-    /// The player has seen what highlights look like, after the first game with some.
+    /// The player has seen what highlights look like, after the first game with some. Any game: the
+    /// name is older than the others.
     pub cs2_shown: bool,
-    /// Shows that a report comes from the game and not from another program.
+    /// Shows that a report comes from a game and not from another program. Any game.
     pub cs2_secret: Option<String>,
     /// For highlights alone; `storage_limit_gb` is for everything else. 0 means no limit.
     pub highlight_limit_gb: u32,
+    /// Show on Discord that openclip is on, and for which game.
+    pub discord_presence: bool,
     /// Lets Wayland reuse the screen picked last time instead of asking again.
     pub wayland_token: Option<String>,
 }
@@ -71,6 +79,7 @@ impl Default for Settings {
             fps: 60,
             bitrate_kbps: 20_000,
             output_height: None,
+            picture_chosen: false,
             capture: CaptureMode::Game,
             game_audio: true,
             only_game_audio: false,
@@ -85,10 +94,12 @@ impl Default for Settings {
             started: false,
             toured: false,
             cs2_highlights: None,
+            geometry_dash_highlights: None,
             cs2_told: false,
             cs2_shown: false,
             cs2_secret: None,
             highlight_limit_gb: 10,
+            discord_presence: false,
             wayland_token: None,
         }
     }
@@ -127,6 +138,20 @@ impl Settings {
         Ok(serde_json::from_value(all)?)
     }
 
+    /// How the picture is recorded.
+    pub(crate) fn picture(&self) -> (Option<u32>, u32, u32) {
+        (self.output_height, self.fps, self.bitrate_kbps)
+    }
+
+    /// The picture a slow computer can record next to a game. Never more than it was. The window's
+    /// `lighter` does the same.
+    pub(crate) fn lighten(&mut self) {
+        self.output_height = Some(self.output_height.map_or(720, |h| h.min(720)));
+        self.fps = self.fps.min(30);
+        self.bitrate_kbps = self.bitrate_kbps.min(10_000);
+        self.picture_chosen = true;
+    }
+
     /// Pulls every value into the range the recorder can work with.
     pub fn sanitized(mut self) -> Self {
         self.buffer_seconds = self.buffer_seconds.clamp(5, 600);
@@ -136,6 +161,14 @@ impl Settings {
         // H.264 needs even dimensions.
         self.output_height = self.output_height.map(|h| h.clamp(360, 4320) & !1);
         self
+    }
+
+    /// Whether highlights of a game are on. `None` if nobody has decided.
+    pub fn highlights(&self, game: Game) -> Option<bool> {
+        match game {
+            Game::Cs2 => self.cs2_highlights,
+            Game::GeometryDash => self.geometry_dash_highlights,
+        }
     }
 
     /// Whether to record as soon as openclip opens.
@@ -195,6 +228,11 @@ mod tests {
         let s = Settings::load(&path).unwrap();
         assert_eq!((s.buffer_seconds, s.fps), (45, 60));
         assert_eq!((s.cs2_highlights, s.cs2_told, s.highlight_limit_gb), (None, false, 10));
+        // What 0.2.0 knows stays, and what came after it waits for an answer.
+        std::fs::write(&path, r#"{"cs2_highlights": true, "cs2_told": true}"#).unwrap();
+        let s = Settings::load(&path).unwrap();
+        assert_eq!((s.cs2_highlights, s.cs2_told), (Some(true), true));
+        assert_eq!((s.geometry_dash_highlights, s.discord_presence), (None, false));
     }
 
     #[test]
@@ -234,6 +272,17 @@ mod tests {
         .sanitized();
         assert_eq!((s.buffer_seconds, s.fps, s.bitrate_kbps), (5, 240, 1_000));
         assert_eq!(s.output_height, Some(720));
+    }
+
+    #[test]
+    fn lightening_never_adds_work() {
+        let mut s = Settings::default();
+        s.lighten();
+        assert_eq!(s.picture(), (Some(720), 30, 10_000));
+        let low = Settings { output_height: Some(480), fps: 24, bitrate_kbps: 4_000, ..s };
+        let mut same = low.clone();
+        same.lighten();
+        assert_eq!(same.picture(), low.picture());
     }
 
     #[test]

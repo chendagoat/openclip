@@ -69,6 +69,24 @@ struct Running {
     frames: Frames,
 }
 
+/// Whether a game and the encoder would fight over the processor.
+fn has_few_cores() -> bool {
+    cores() <= 4
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+/// How many pictures x264 works on at once. By itself it takes one and a half for every core, and
+/// keeps several whole pictures in memory for each: almost 1 GB at 1080p with 16 cores, where 4 do
+/// the same work in 380 MB. `None` leaves it to x264, which takes fewer on a small processor.
+fn x264_threads((width, height): (u32, u32), fps: u32, cores: usize) -> Option<u32> {
+    let pixels = u64::from(width) * u64::from(height) * u64::from(fps);
+    let large = pixels > 2 * 1920 * 1080 * 60;
+    (cores >= 4).then_some(if large && cores >= 8 { 8 } else { 4 })
+}
+
 /// How many frames there should have been since the start, and how many were late.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Frames {
@@ -409,12 +427,23 @@ impl ObsRecorder {
         data.set_int("keyint_sec", 1)?;
         if encoder.id() == "obs_x264" {
             // Looks the same as OBS's usual "veryfast" at these bitrates, for about half the work.
-            data.set_string("preset", "superfast")?;
+            data.set_string("preset", if has_few_cores() { "ultrafast" } else { "superfast" })?;
+            let size = output_size((self.screen.width, self.screen.height), s.output_height);
+            if let Some(threads) = x264_threads(size, s.fps, cores()) {
+                data.set_string("x264opts", format!("threads={threads}"))?;
+            }
         } else if encoder.id().contains("nvenc") {
             // These polish low bitrates by using the parts of the graphics card that games need.
             data.set_string("multipass", "disabled")?;
             data.set_bool("adaptive_quantization", false)?;
             data.set_bool("lookahead", false)?;
+            data.set_bool("psycho_aq", false)?; // what OBS before version 31 calls it
+                                                // OBS's usual "p5" keeps an older card busy for a difference nobody sees here.
+            data.set_string("preset", "p3")?;
+            data.set_string("preset2", "p3")?;
+        } else if encoder.id().contains("qsv") {
+            // Intel graphics share their memory and their power with the processor and the game.
+            data.set_string("target_usage", "TU7")?;
         } else if encoder.id().contains("amf") {
             // OBS's usual "quality" keeps the encoder of an AMD card busy most of the time.
             data.set_string("preset", "speed")?;
@@ -687,7 +716,7 @@ impl Recorder for ObsRecorder {
 
 #[cfg(test)]
 mod tests {
-    use super::{game_name, missed, output_size, Frames};
+    use super::{game_name, missed, output_size, x264_threads, Frames};
 
     #[test]
     fn names_games_after_their_window() {
@@ -705,6 +734,15 @@ mod tests {
         assert_eq!(missed(at(100, 5), at(200, 30)), 0.25);
         assert_eq!(missed(at(100, 5), at(100, 5)), 0.0);
         assert_eq!(missed(at(900, 90), at(60, 0)), 0.0); // counted anew
+    }
+
+    #[test]
+    fn x264_takes_no_more_threads_than_it_needs() {
+        assert_eq!(x264_threads((1920, 1080), 60, 16), Some(4));
+        assert_eq!(x264_threads((1280, 720), 30, 4), Some(4));
+        assert_eq!(x264_threads((3840, 2160), 60, 16), Some(8));
+        assert_eq!(x264_threads((3840, 2160), 60, 4), Some(4));
+        assert_eq!(x264_threads((1280, 720), 30, 2), None);
     }
 
     #[test]

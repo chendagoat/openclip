@@ -544,4 +544,24 @@ mod tests {
         assert_eq!(lib.cleanup_plan(300, true), [wanted]);
         assert!(lib.list().iter().all(|r| !r.undecided));
     }
+
+    #[test]
+    fn a_library_from_0_1_0_keeps_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("Clip 2026-12-31 19-07-00.mp4");
+        fs::write(&clip, "x").unwrap();
+        let (file, path) = (dir.path().join("library.json"), serde_json::to_string(&clip).unwrap());
+        let text = format!(
+            r#"{{"next_id":8,"recordings":[{{"id":7,"path":{path},"title":"My ace","kind":"clip",
+            "created_at":"2026-12-31T19:07:00Z","duration_ms":30000,"size_bytes":1,"favorite":true}}]}}"#
+        );
+        fs::write(&file, text).unwrap();
+        let mut library = Library::open(&file).unwrap();
+        library.forget_foreign().unwrap();
+        library.rename(7, "My ace!").unwrap();
+        let list = Library::open(&file).unwrap().list();
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].id, list[0].title.as_str(), list[0].favorite), (7, "My ace!", true));
+        assert!(list[0].game.is_none() && !list[0].undecided && !list[0].is_highlight());
+    }
 }

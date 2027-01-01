@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "openclip"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "env_logger",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "openclip-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "fs4",
@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "openclip-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "display-info",

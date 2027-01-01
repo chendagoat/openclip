@@ -44,11 +44,16 @@
       <h2>{chosen.short}</h2>
       <div>
         <Row name="What it saves" effect={chosen.saves}>
-          <p class="fact">Every kill</p>
+          <p class="fact">{chosen.moments}</p>
           {#if chosen.problem}
             <p class="problem settle" role="status">{chosen.problem}</p>
           {/if}
         </Row>
+        {#if chosen.needs}
+          <Row name="What it needs" effect={chosen.needs.text}>
+            <button class="button" onclick={() => attempt(chosen.needs!.get)}>{chosen.needs.button}</button>
+          </Row>
+        {/if}
         {#if chosen.on}
           <Row name="Connection" effect={chosen.next}>
             <p class="fact" role="status">{chosen.connection}</p>
