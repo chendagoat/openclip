@@ -220,7 +220,7 @@ impl Controller {
                 log::warn!("could not note that down: {e}");
             }
         }
-        if !has_videos && !library_file.exists() && had_settings && settings.started {
+        if !dir.exists() && !library_file.exists() && settings.started {
             // There may have been recordings, which will turn up once their drive is back.
             if let Err(e) = library.set_lost() {
                 log::warn!("could not note down that the list is missing: {e}");
@@ -2679,6 +2679,23 @@ mod tests {
         c.accept_library().unwrap();
         overflow(&c);
         assert_eq!(c.recordings().len(), 1, "the limit works again");
+    }
+
+    #[test]
+    fn a_folder_without_clips_is_no_sign_of_a_lost_library() {
+        let (dir, _) = damaged(|text| text.into());
+        let videos = dir.path().join("videos");
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::remove_dir_all(&videos).unwrap();
+        fs::create_dir(&videos).unwrap();
+        let c = reopen(&dir);
+        // The first clip, which writes the library.
+        lock(&c.library).keep_undecided().unwrap();
+        drop(c);
+        video(&videos.join("Clip 2026-12-31 19-07-00.mp4"));
+        let c = reopen(&dir);
+        assert_eq!(c.recordings().len(), 1);
+        assert!(!c.library_damaged());
     }
 
     #[test]
