@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/engine", "src-tauri"]
+members = ["crates/cloud", "crates/core", "crates/engine", "src-tauri"]
 
 [workspace.package]
 version = "0.3.0"
