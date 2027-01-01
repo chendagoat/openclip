@@ -1,0 +1,25 @@
+name: Cloud trial
+# Only the uploader, against a pretend Google. openclip itself is checked by ci.yml.
+on:
+  push:
+    branches: [cloud-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p openclip-cloud --all-targets --locked -- -D warnings
+      - run: cargo test -p openclip-cloud --locked
