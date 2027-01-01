@@ -220,7 +220,10 @@ impl Controller {
                 log::warn!("could not note that down: {e}");
             }
         }
-        if !dir.exists() && !library_file.exists() && settings.started {
+        let used = settings.started
+            || settings.cs2_highlights.is_some()
+            || settings.geometry_dash_highlights.is_some();
+        if used && !library_file.exists() && fs::read_dir(dir).is_err() {
             // There may have been recordings, which will turn up once their drive is back.
             if let Err(e) = library.set_lost() {
                 log::warn!("could not note down that the list is missing: {e}");
@@ -1313,6 +1316,7 @@ impl Controller {
 
     /// Lists what openclip made in the recordings folder and doesn't know of.
     fn find_recordings(&self) {
+        let _search = self.search();
         self.adopt(self.unlisted());
     }
 
@@ -1348,12 +1352,6 @@ impl Controller {
     /// Lists what [`Self::unlisted`] found at the start.
     pub fn search_first(&self, files: Vec<PathBuf>) {
         let _search = Search(&self.searches);
-        // The library was gone while these were out of reach, as on a drive that wasn't plugged in.
-        if !files.is_empty() && lock(&self.library).is_lost() {
-            if let Err(e) = lock(&self.library).set_damaged() {
-                log::warn!("could not note down that stars may be missing: {e}");
-            }
-        }
         self.adopt(files);
     }
 
@@ -1364,6 +1362,12 @@ impl Controller {
     }
 
     fn adopt(&self, files: Vec<PathBuf>) {
+        // The library was gone while these were out of reach, as on a drive that wasn't plugged in.
+        if !files.is_empty() && lock(&self.library).is_lost() {
+            if let Err(e) = lock(&self.library).set_damaged() {
+                log::warn!("could not note down that stars may be missing: {e}");
+            }
+        }
         let Some(ffmpeg) = &self.ffmpeg else { return };
         for path in files {
             // Files that can't be played stay out. Looking takes a while, so the library isn't
@@ -2721,6 +2725,42 @@ mod tests {
         c.accept_library().unwrap();
         drop(c);
         assert!(!reopen(&dir).library_damaged(), "asked only once");
+    }
+
+    #[test]
+    fn a_drive_that_comes_back_while_openclip_runs_asks_too() {
+        let (dir, favorite) = damaged(|text| text.into());
+        let (videos, away) = (dir.path().join("videos"), dir.path().join("away"));
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::rename(&videos, &away).unwrap();
+        let c = reopen(&dir);
+        let _ = fs::remove_dir_all(&videos);
+        fs::rename(&away, &videos).unwrap();
+        c.find_recordings(); // as after a session that ended badly
+        assert_eq!(c.recordings().len(), 3);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+        assert!(c.library_damaged());
+    }
+
+    #[test]
+    fn players_with_only_highlights_are_asked_too() {
+        let (dir, favorite) = damaged(|text| text.into());
+        let (videos, away) = (dir.path().join("videos"), dir.path().join("away"));
+        // The recorder only ever went on with a game.
+        let settings = Settings { cs2_highlights: Some(true), ..Default::default() };
+        settings.save(&dir.path().join("data/settings.json")).unwrap();
+        fs::remove_file(dir.path().join("data/library.json")).unwrap();
+        fs::rename(&videos, &away).unwrap();
+        let c = reopen(&dir);
+        lock(&c.library).keep_undecided().unwrap(); // a new highlight writes the library
+        drop(c);
+        let _ = fs::remove_dir_all(&videos);
+        fs::rename(&away, &videos).unwrap();
+        let c = reopen(&dir);
+        overflow(&c);
+        assert!(favorite.is_file(), "the favorite was deleted");
+        assert!(c.library_damaged());
     }
 
     #[test]
