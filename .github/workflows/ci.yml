@@ -147,7 +147,7 @@ jobs:
         arch: [arm64, x86_64]
     # Trying the Apple silicon app takes an Apple silicon Mac, and GitHub often has none free. Only
     # building it works on an Intel one too, so a release doesn't have to wait.
-    runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-latest' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && github.event_name == 'pull_request' && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
