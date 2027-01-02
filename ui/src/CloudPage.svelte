@@ -21,7 +21,7 @@
 
   /** What extensions are planned for. Nothing here can be used yet, and the page says so. */
   const planned = [
-    ["More storage", "Google Drive, OneDrive and Dropbox, without a folder in between."],
+    ["More storage", "Google Drive and Dropbox, without a folder in between."],
     ["Free up space", "Move older clips to your own cloud storage, and still find them here."],
     ["Share a link", "Send a clip that is too large for Discord."],
   ];

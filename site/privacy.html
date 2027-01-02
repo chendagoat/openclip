@@ -57,7 +57,7 @@
       </section>
 
       <section class="part" id="cloud">
-        <h2>If you connect Google Drive, OneDrive or Dropbox</h2>
+        <h2>If you connect Google Drive or Dropbox</h2>
         <div class="text">
           <p>This comes with openclip 0.3.2, and is off until you turn it on. You sign in on the provider's own page in your browser. openclip never sees your password.</p>
 
@@ -68,7 +68,6 @@
               <tbody>
                 <tr><th scope="row">Google Drive</th><td>Only files that openclip made itself, or that you open with it (<code>drive.file</code>). It can't see the rest of your Drive.</td></tr>
                 <tr><th scope="row">Dropbox</th><td>Only openclip's own folder under Apps.</td></tr>
-                <tr><th scope="row">OneDrive</th><td>Only openclip's own folder, if Microsoft allows that for your account. Otherwise Microsoft asks you for access to all your files. openclip then still only reads and changes what is in its own folder.</td></tr>
               </tbody>
             </table>
           </div>
@@ -81,7 +80,7 @@
           <p>To save your copies, check that they're whole, list them, and get them back when you ask. For nothing else: not for ads, not to learn about you, and not to train AI.</p>
 
           <h3>Who else gets it</h3>
-          <p>Nobody. Your files go straight from your computer to the provider you chose, over an encrypted connection. openclip's maker can't see them, and openclip doesn't pass anything on to others. The provider handles your files under its own policy: <a href="https://policies.google.com/privacy">Google</a>, <a href="https://privacy.microsoft.com/privacystatement">Microsoft</a>, <a href="https://www.dropbox.com/privacy">Dropbox</a>.</p>
+          <p>Nobody. Your files go straight from your computer to the provider you chose, over an encrypted connection. openclip's maker can't see them, and openclip doesn't pass anything on to others. The provider handles your files under its own policy: <a href="https://policies.google.com/privacy">Google</a>, <a href="https://www.dropbox.com/privacy">Dropbox</a>.</p>
 
           <h3>How your sign-in is kept</h3>
           <p>On your computer only, encrypted, with the key in your system's own password store. If your system has none, openclip doesn't keep the sign-in, and you sign in again. Turning the connection off removes it from your computer.</p>
@@ -94,7 +93,7 @@
       <section class="part" id="folder">
         <h2>If you use a folder for copies</h2>
         <div class="text">
-          <p>From 0.3.1 on, openclip can also copy clips to a folder that you pick. It sends nothing over the internet for that. If another app sends that folder on, such as the one of iCloud or a NAS, that app's own policy counts.</p>
+          <p>From 0.3.1 on, openclip can also copy clips to a folder that you pick. It sends nothing over the internet for that. If another app sends that folder on, such as the one of OneDrive, iCloud or a NAS, that app's own policy counts.</p>
         </div>
       </section>
 
@@ -103,8 +102,8 @@
         <div class="text">
           <ul>
             <li><strong>Recordings:</strong> delete them in openclip, or delete the files in your recordings folder.</li>
-            <li><strong>Copies in the cloud:</strong> delete them in Google Drive, OneDrive or Dropbox. Deleting a clip in openclip leaves its copy there on purpose, and so does turning the connection off. They may stay in the provider's trash for a while.</li>
-            <li><strong>openclip's access:</strong> turn the connection off in openclip, and remove openclip from your account at <a href="https://myaccount.google.com/connections">Google</a>, <a href="https://account.microsoft.com/privacy/app-access">Microsoft</a> or <a href="https://www.dropbox.com/account/connected_apps">Dropbox</a>. Your copies stay.</li>
+            <li><strong>Copies in the cloud:</strong> delete them in Google Drive or Dropbox. Deleting a clip in openclip leaves its copy there on purpose, and so does turning the connection off. They may stay in the provider's trash for a while.</li>
+            <li><strong>openclip's access:</strong> turn the connection off in openclip, and remove openclip from your account at <a href="https://myaccount.google.com/connections">Google</a> or <a href="https://www.dropbox.com/account/connected_apps">Dropbox</a>. Your copies stay.</li>
             <li><strong>Settings, titles and the log:</strong> on Windows, tick the box for it when you uninstall openclip. On Mac and Linux, delete openclip's folder. <a href="https://github.com/chendagoat/openclip/blob/main/docs/install.md">Where everything is</a></li>
           </ul>
           <p>openclip's maker has none of this, so there is nothing to ask them to delete, except emails you sent them. Data stays until you delete it.</p>
