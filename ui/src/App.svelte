@@ -1,7 +1,8 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
   import { onMount, tick } from "svelte";
-  import { api, type Copied, type Cut, type Recording, type Snapshot } from "./api";
+  import { api, type Copied, type Cut, type Recording, type Snapshot, type StoredCopy } from "./api";
+  import { overLimit } from "./copies";
   import { byDay, displayTitle, duration, largestFirst, size } from "./format";
   import { find, gamesIn } from "./find";
   import { offered } from "./games";
@@ -9,7 +10,7 @@
   import AfterGame from "./AfterGame.svelte";
   import Card from "./Card.svelte";
   import CloudPage from "./CloudPage.svelte";
-  import Confirm from "./Confirm.svelte";
+  import DeleteQuestion from "./DeleteQuestion.svelte";
   import DriveWarning from "./DriveWarning.svelte";
   import GameNotice from "./GameNotice.svelte";
   import GameOffer from "./GameOffer.svelte";
@@ -44,6 +45,8 @@
   let touring = $state(false);
   let main = $state<HTMLElement>();
   let copy = $state<{ id: number; done: number }>();
+  /** The clip that is being brought back from the cloud. */
+  let fetching = $state<{ id: string; done: number }>();
   let toast = $state<{
     text: string;
     note?: string;
@@ -105,6 +108,7 @@
   });
   const crowded = $derived(snap && roomQuestion(snap));
   const filling = $derived(snap && driveWarning(snap));
+  const over = $derived(snap && overLimit(snap));
   $effect(() => {
     if (crowded) return;
     deciding = false;
@@ -238,6 +242,31 @@
   const copyFile = (id: number, cut: Cut) =>
     attempt(async () => copied(await api.copyFile(id, cut), "anywhere"));
 
+  async function getBack({ id }: StoredCopy) {
+    fetching = { id, done: 0 };
+    try {
+      const r = await api.getBack(id);
+      await refresh();
+      say({
+        text: "Back with your clips",
+        note: size(r.size_bytes),
+        action: { name: "Watch", run: () => watch(r.id) },
+      });
+    } catch (e) {
+      if (e !== "cancelled") say({ text: "That didn't work", note: String(e), bad: true });
+    }
+    fetching = undefined;
+  }
+
+  /** Nothing without an extension, or for a session. */
+  function backUp(r: Recording): Item[] {
+    if (!snap?.extension.on || r.kind !== "clip") return [];
+    const waits = r.copy?.state === "waiting" || r.copy?.state === "sending";
+    if (waits) return [{ name: "Don't back up", run: () => attempt(() => api.cancelBackUp(r.id)) }];
+    const name = r.copy?.state === "copied" ? "Check the copy" : "Back up";
+    return [{ name, run: () => attempt(() => api.backUp([r.id])) }];
+  }
+
   const whole = (r: Recording): Cut => ({
     startMs: 0,
     endMs: r.duration_ms,
@@ -262,6 +291,7 @@
       },
       { name: "Copy file", run: () => copyFile(r.id, whole(r)) },
       { name: "Show in folder", run: () => attempt(() => api.showRecording(r.id)) },
+      ...backUp(r),
       { name: "Delete", apart: true, stay: true, run: () => (deleting = true) },
     ];
   }
@@ -304,6 +334,12 @@
       listen<string>("session", ({ payload: note }) => say({ text: "Session started", note })),
       listen<number>("shrinking", ({ payload: done }) => {
         if (copy) copy.done = done;
+      }),
+      listen<number>("copying", ({ payload: sending }) => {
+        if (snap?.extension.on) snap = { ...snap, extension: { ...snap.extension, sending } };
+      }),
+      listen<number>("fetching", ({ payload: done }) => {
+        if (fetching) fetching.done = done;
       }),
       listen<number>("moving", ({ payload: done }) => {
         if (snap?.moving != null) snap = { ...snap, moving: done };
@@ -411,6 +447,20 @@
           <button class="button" onclick={() => (deciding = true)}>Make room</button>
         </div>
       {/if}
+      {#if snap.extension.lost && view !== "cloud"}
+        <div class="notice settle" role="status">
+          <strong>openclip's notes about your copies are lost.</strong>
+          It deletes nothing to make room until you've answered.
+          <button class="button" onclick={() => show("cloud")}>Open Cloud</button>
+        </div>
+      {/if}
+      {#if over && view !== "cloud"}
+        <div class="notice settle" role="status">
+          <strong>You're over your storage limit.</strong>
+          {over}
+          <button class="button" onclick={showLargest}>Show the largest</button>
+        </div>
+      {/if}
       {#if filling}
         <div class="notice settle" role="status">
           <strong>{filling.strong}</strong>
@@ -462,7 +512,7 @@
         {#if view === "games"}
           <GamesPage {snap} {attempt} />
         {:else if view === "cloud"}
-          <CloudPage />
+          <CloudPage {snap} {attempt} {say} {fetching} onfetch={getBack} onlargest={showLargest} />
         {:else if !shelf}
           <SettingsPage
             {snap}
@@ -576,6 +626,7 @@
         recording={open}
         {mediaUrl}
         canTrim={snap.has_ffmpeg}
+        extension={!!snap.extension.on}
         limit={snap.settings.discord_limit_mb}
         onlimit={(discord_limit_mb) => attempt(() => api.changeSettings({ discord_limit_mb }))}
         compressing={copy?.id === open.id ? copy.done : undefined}
@@ -606,16 +657,15 @@
   {const r = $derived(pointedAt)}
   {#key menu}
     {#snippet sure()}
-      <Confirm
-        question={`Delete “${displayTitle(r.title, new Date(r.created_at))}”?`}
-        effect={`It frees ${size(r.size_bytes)} and can't be brought back.`}
-        keep="Keep it"
-        go="Delete for good"
+      <DeleteQuestion
+        recording={r}
+        extension={!!snap?.extension.on}
         onkeep={() => (menu = undefined)}
         ongo={async () => {
-          const gone = await attempt(() => api.remove(r.id));
+          const it = r; // it leaves the list before the answer comes
+          const gone = await attempt(() => api.remove(it.id));
           menu = undefined;
-          if (gone) deleted(r);
+          if (gone) deleted(it);
         }}
       />
     {/snippet}

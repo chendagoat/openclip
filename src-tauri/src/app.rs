@@ -1,7 +1,7 @@
 use crate::{
     alert, commands,
     game_reports::{self, Event, GameReports},
-    hotkeys, install,
+    hotkeys, install, journal,
     media_server::MediaServer,
     presence, saved, tray, update,
 };
@@ -9,6 +9,7 @@ use openclip_core::{controller::Controller, library::Recording, shrink::Cancel};
 use openclip_engine::{ObsRecorder, RecorderConfig};
 use serde::Serialize;
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -37,6 +38,8 @@ pub struct AppState {
     /// An update to put in place as openclip closes.
     pub ready: Mutex<Option<install::Ready>>,
     pub moving: Mutex<Option<Moving>>,
+    /// Stops the copy that is being brought back, if one is.
+    pub fetching: Mutex<Option<Arc<Cancel>>>,
     /// The window was closed during a copy for Discord, so it goes once that is done.
     pub close_later: AtomicBool,
 }
@@ -48,6 +51,17 @@ pub struct Moving {
     pub done: f64,
 }
 
+/// Lets through only as many steps as anyone can see: whole percents.
+#[derive(Default)]
+pub struct Steps(Cell<Option<u8>>);
+
+impl Steps {
+    pub fn is_new(&self, done: f64) -> bool {
+        let step = Some((done.clamp(0.0, 1.0) * 100.0) as u8);
+        self.0.replace(step) != step
+    }
+}
+
 impl AppState {
     fn stop_jobs(&self) {
         if let Some(cancel) = &*self.shrinking.lock().unwrap() {
@@ -55,6 +69,9 @@ impl AppState {
         }
         if let Some(moving) = &*self.moving.lock().unwrap() {
             moving.cancel.cancel();
+        }
+        if let Some(cancel) = &*self.fetching.lock().unwrap() {
+            cancel.cancel();
         }
     }
 
@@ -124,10 +141,25 @@ pub fn run() {
             commands::check_for_update,
             commands::open_update,
             commands::install_update,
+            commands::copy_report,
+            commands::turn_on_folder,
+            commands::turn_off_extension,
+            commands::back_up,
+            commands::cancel_back_up,
+            commands::pause_copies,
+            commands::retry_copies,
+            commands::look_up,
+            commands::copies,
+            commands::get_back,
+            commands::cancel_get_back,
             commands::pause_hotkeys,
             commands::resume_hotkeys,
         ])
         .setup(|app| {
+            // Before anything that could go wrong.
+            if let Ok(dir) = app.path().app_log_dir() {
+                journal::keep_in(&dir);
+            }
             let data_dir = app.path().app_data_dir()?;
             let videos = app.path().video_dir().or_else(|_| app.path().home_dir())?;
             let controller = Arc::new(Controller::open(&data_dir, &videos.join("openclip"))?);
@@ -149,6 +181,7 @@ pub fn run() {
                 updating: Mutex::default(),
                 ready: Mutex::default(),
                 moving: Mutex::default(),
+                fetching: Mutex::default(),
                 close_later: AtomicBool::default(),
             });
             if let Err(e) = tray::create(app.handle()) {
@@ -175,6 +208,8 @@ pub fn run() {
             update::watch(app.handle().clone());
             let handle = app.handle().clone();
             std::thread::spawn(move || watch_drive(&handle));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || keep_copying(&handle));
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 presence::keep(|| presence::now(&handle.state::<AppState>().controller));
@@ -213,6 +248,8 @@ pub fn run() {
             RunEvent::Exit => {
                 let state = app.state::<AppState>();
                 state.stop_jobs();
+                // What still waits goes on when openclip opens again.
+                state.controller.stop_copies(Duration::from_secs(3));
                 // Gives them a moment to clean up after themselves.
                 for _ in 0..30 {
                     if !state.has_jobs() {
@@ -338,6 +375,28 @@ fn watch_drive(app: &AppHandle) {
     }
 }
 
+/// Sends the clips that the player has chosen to their own storage, but never next to a game.
+fn keep_copying(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let playing = || is_in_the_way(notifications()) || state.games.is_playing();
+    loop {
+        let steps = Steps::default();
+        let did = state.controller.work_on_copies(&playing, &|done| {
+            if steps.0.get().is_none() {
+                changed(app); // the window hears which one it is
+            }
+            if steps.is_new(done) {
+                let _ = app.emit("copying", done);
+            }
+        });
+        if did {
+            changed(app);
+        } else {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
 /// Runs an action from a hotkey, the tray or another launch, and tells the window how it went.
 pub fn perform(app: &AppHandle, action: Action) {
     let app = app.clone();
@@ -432,21 +491,36 @@ fn ask_when_free(app: &AppHandle) {
 /// Whether Windows would hold back notifications now: a game, a film, a presentation or the lock
 /// screen. Borderless games count too.
 fn is_something_fullscreen() -> bool {
+    (NOT_PRESENT..=PRESENTATION_MODE).contains(&notifications())
+}
+
+/// The same without the lock screen, where nobody is playing.
+fn is_in_the_way(state: i32) -> bool {
+    state > NOT_PRESENT && state <= PRESENTATION_MODE
+}
+
+const NOT_PRESENT: i32 = 1;
+const PRESENTATION_MODE: i32 = 4;
+
+/// What Windows says about showing notifications now. 0 if it says nothing, or elsewhere.
+fn notifications() -> i32 {
     #[cfg(windows)]
     {
         #[link(name = "shell32")]
         unsafe extern "system" {
             fn SHQueryUserNotificationState(state: *mut i32) -> i32;
         }
-        const NOT_PRESENT: i32 = 1;
-        const PRESENTATION_MODE: i32 = 4;
         let mut state = 0;
         // SAFETY: a documented call that writes one number.
         let ok = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
-        ok && (NOT_PRESENT..=PRESENTATION_MODE).contains(&state)
+        if ok {
+            state
+        } else {
+            0
+        }
     }
     #[cfg(not(windows))]
-    false
+    0
 }
 
 /// Asks the window and the tray to catch up with the controller.
@@ -518,6 +592,19 @@ mod tests {
         assert!(!opens_for(none, &mut told, true), "over while a game is open");
         assert!(opens_for(drive, &mut told, false), "and then again");
         assert!(opens_for(both, &mut told, false));
+    }
+
+    #[test]
+    fn copies_wait_for_a_game_and_not_for_the_lock_screen() {
+        // Nothing known, locked, a borderless game, a game, a presentation, all clear.
+        assert_eq!([0, 1, 2, 3, 4, 5].map(is_in_the_way), [false, false, true, true, true, false]);
+    }
+
+    #[test]
+    fn shows_whole_percents() {
+        let steps = Steps::default();
+        let new = [0.0, 0.001, 0.0101, 0.5, 0.501, 1.0, 1.0].map(|done| steps.is_new(done));
+        assert_eq!(new, [true, false, true, true, false, true, false]);
     }
 
     #[test]

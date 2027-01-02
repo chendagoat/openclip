@@ -3,11 +3,13 @@
 use crate::{
     app::{self, Action, AppState, Moving, Problems},
     game_reports::Connection,
-    hotkeys, presence,
+    hotkeys, journal, presence,
     update::{self, Update},
 };
 use openclip_core::{
-    controller::{keep_outside, Moved, RoomAsked, Status},
+    controller::{
+        keep_outside, ExtensionStatus, LookUp, Marked, Moved, RoomAsked, Status, StoredCopy,
+    },
     games::Game,
     library::Recording,
     media::Levels,
@@ -26,6 +28,9 @@ struct Listed {
     #[serde(flatten)]
     recording: Recording,
     highlight: bool,
+    /// What is known about its copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy: Option<Marked>,
 }
 
 #[derive(Default, Serialize)]
@@ -58,6 +63,7 @@ pub struct Snapshot {
     drive_warning: bool,
     /// The games that openclip knows and that run on this system.
     games: Vec<Connection>,
+    extension: ExtensionStatus,
     media_url: String,
     /// The same for thumbnails.
     thumbnails_url: String,
@@ -85,6 +91,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
     let (mut total_bytes, mut highlight_bytes) = (0, 0);
     let all = c.recordings();
     let room = c.asks_for_room_in(&all);
+    let mut marks = c.copy_marks(&all);
     let mut elsewhere = all.clone();
     keep_outside(&mut elsewhere, &c.recordings_dir());
     for recording in all {
@@ -94,7 +101,8 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
             undecided.count += 1;
             undecided.bytes += recording.size_bytes;
         } else {
-            recordings.push(Listed { recording, highlight });
+            let copy = marks.remove(&recording.id);
+            recordings.push(Listed { recording, highlight, copy });
         }
     }
     let status = c.status();
@@ -104,7 +112,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         status,
         problems,
         // The secret is between openclip and the game.
-        settings: Settings { cs2_secret: None, ..c.settings() },
+        settings: Settings { cs2_secret: None, ..c.shown_settings() },
         recordings_dir: c.recordings_dir(),
         total_bytes,
         highlight_bytes,
@@ -116,6 +124,7 @@ pub fn snapshot(state: State<AppState>) -> Snapshot {
         drive_warning: c.warns_of_drive(),
         games: state.games.connections(),
         recordings,
+        extension: c.extension_status(),
         media_url: state.media.url().to_owned(),
         thumbnails_url: state.media.thumbnails_url().to_owned(),
         has_ffmpeg: c.has_ffmpeg(),
@@ -339,8 +348,14 @@ fn offer_copy(state: &AppState, result: openclip_core::Result<PathBuf>) -> Reply
 }
 
 fn put_on_clipboard(path: &PathBuf) -> Result<(), arboard::Error> {
+    with_clipboard(|clipboard| clipboard.set().file_list(&[path]))
+}
+
+fn with_clipboard(
+    put: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
+) -> Result<(), arboard::Error> {
     let mut clipboard = arboard::Clipboard::new()?;
-    clipboard.set().file_list(&[path])?;
+    put(&mut clipboard)?;
     // On Linux what's on the clipboard is gone once the program lets go of it.
     #[cfg(target_os = "linux")]
     {
@@ -424,6 +439,84 @@ pub fn cancel_move(state: State<AppState>) {
     }
 }
 
+/// Keeps copies in a folder from now on. The window says beforehand that no limit deletes then.
+#[tauri::command(async)]
+pub fn turn_on_folder(app: AppHandle, folder: PathBuf) -> Reply<()> {
+    edit(&app, |s| s.controller.turn_on_folder(&folder))
+}
+
+#[tauri::command(async)]
+pub fn turn_off_extension(app: AppHandle) -> Reply<()> {
+    edit(&app, |s| s.controller.turn_off_extension())
+}
+
+#[tauri::command(async)]
+pub fn back_up(app: AppHandle, ids: Vec<u64>) -> Reply<usize> {
+    edit(&app, |s| s.controller.back_up(&ids))
+}
+
+#[tauri::command(async)]
+pub fn cancel_back_up(app: AppHandle, id: Option<u64>) -> Reply<()> {
+    edit(&app, |s| s.controller.cancel_back_up(id))
+}
+
+#[tauri::command(async)]
+pub fn pause_copies(app: AppHandle, paused: bool) {
+    app.state::<AppState>().controller.pause_copies(paused);
+    app::changed(&app);
+}
+
+#[tauri::command(async)]
+pub fn retry_copies(state: State<AppState>) {
+    state.controller.retry_copies();
+}
+
+/// Whether a whole copy is there right now. Takes a few seconds at most.
+#[tauri::command(async)]
+pub fn look_up(app: AppHandle, id: u64) -> LookUp {
+    let found = app.state::<AppState>().controller.look_up(id);
+    app::changed(&app);
+    found
+}
+
+#[tauri::command(async)]
+pub fn copies(state: State<AppState>) -> Reply<Vec<StoredCopy>> {
+    state.controller.copies().map_err(|e| e.to_string())
+}
+
+/// Puts a copy back among the recordings. Sends "fetching" with how far along it is, from 0 to 1.
+#[tauri::command(async)]
+pub fn get_back(app: AppHandle, id: String) -> Reply<Recording> {
+    let state = app.state::<AppState>();
+    let cancel = Arc::new(Cancel::default());
+    {
+        let mut fetching = state.fetching.lock().unwrap();
+        if fetching.is_some() {
+            return Err("another clip is still on its way back".into());
+        }
+        *fetching = Some(cancel.clone());
+    }
+    let whole = app::Steps::default();
+    let result = state.controller.get_back(&id, &cancel, &|done| {
+        if whole.is_new(done) {
+            let _ = app.emit("fetching", done);
+        }
+    });
+    *state.fetching.lock().unwrap() = None;
+    app::changed(&app);
+    result.map_err(|e| {
+        log::warn!("a copy could not be brought back: {e}");
+        e.to_string()
+    })
+}
+
+#[tauri::command(async)]
+pub fn cancel_get_back(state: State<AppState>) {
+    if let Some(cancel) = &*state.fetching.lock().unwrap() {
+        cancel.cancel();
+    }
+}
+
 /// Returns whether there is a newer version.
 #[tauri::command(async)]
 pub fn check_for_update(app: AppHandle) -> Reply<bool> {
@@ -444,6 +537,17 @@ pub fn open_update(app: AppHandle) -> Reply<()> {
 #[tauri::command(async)]
 pub fn install_update(app: AppHandle) -> Reply<()> {
     update::install(&app)
+}
+
+/// Puts what openclip noted about itself on the clipboard, for the player to send to someone.
+#[tauri::command(async)]
+pub fn copy_report(state: State<AppState>) -> Reply<()> {
+    let c = &state.controller;
+    let report = journal::report(&c.status(), &c.settings(), &c.recordings(), c.library_damaged());
+    with_clipboard(|clipboard| clipboard.set_text(report)).map_err(|e| {
+        log::warn!("could not copy the report: {e}");
+        "nothing could be copied".to_owned()
+    })
 }
 
 /// While the window listens for a new hotkey, the current ones must not fire.

@@ -1,7 +1,7 @@
 //! Moves recordings to another folder. At every moment each one is whole in the old place or the
 //! new one, and the library knows which, so nothing is lost if it's interrupted.
 
-use crate::{shrink::Cancel, Error, Result};
+use crate::{cloud::files, shrink::Cancel, stops, Error, Result};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -31,7 +31,7 @@ pub fn move_file(
     }
     let part = unfinished(&to);
     let copied = copy(from, &part, cancel, &mut progress)
-        .and_then(|()| Ok(fs::rename(&part, &to)?))
+        .and_then(|()| Ok(files::take_name(&part, &to)?))
         .inspect_err(|_| drop(fs::remove_file(&part)));
     copied?;
     if let Err(e) = noted(&to) {
@@ -53,10 +53,16 @@ pub fn unfinished(to: &Path) -> PathBuf {
     to.with_extension("part.mp4")
 }
 
-fn copy(from: &Path, to: &Path, cancel: &Cancel, progress: &mut impl FnMut(u64)) -> Result<()> {
+pub(crate) fn copy(
+    from: &Path,
+    to: &Path,
+    cancel: &Cancel,
+    progress: &mut (impl FnMut(u64) + ?Sized),
+) -> Result<()> {
     let mut source = File::open(from)?;
     let before = source.metadata()?;
     let mut target = File::create(to)?;
+    stops::here();
     let mut buffer = vec![0; 1 << 20];
     let mut written = 0;
     loop {
@@ -81,7 +87,7 @@ fn copy(from: &Path, to: &Path, cancel: &Cancel, progress: &mut impl FnMut(u64))
 }
 
 /// The file's own name in `folder`, with a number if something else already has it.
-fn free_name(file: &Path, folder: &Path) -> PathBuf {
+pub(crate) fn free_name(file: &Path, folder: &Path) -> PathBuf {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let extension = file.extension().unwrap_or_default().to_string_lossy().into_owned();
     std::iter::once(folder.join(file.file_name().unwrap_or_default()))

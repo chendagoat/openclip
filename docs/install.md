@@ -22,6 +22,8 @@ way only the app is replaced, because your things live elsewhere:
 | openclip's mod for Geometry Dash, if you turned that on | `chendagoat.openclip.geode` in `geode\mods`, and its address in `geode\config\chendagoat.openclip` | kept | removed |
 | Settings, clip titles, thumbnails | `%APPDATA%\io.github.chendagoat.openclip` | kept | kept, unless you tick the box |
 | Clips, sessions and Discord copies | `Videos\openclip`, or the folder you chose | kept | kept |
+| Copies of your clips, if you turned that on | `openclip` in the folder you chose under **Cloud** | kept | kept |
+| The log | `%LOCALAPPDATA%\io.github.chendagoat.openclip\logs` | kept | kept, unless you tick the box |
 
 What the installer does, all of it:
 
@@ -64,6 +66,17 @@ To update, press **Update to** in openclip, which has to be in Applications or a
 0.2.0, replace the app yourself. Because the app isn't signed with a developer account, macOS may ask again whether the new
 one may record the screen. Clips are in `Movies/openclip`, settings in
 `~/Library/Application Support/io.github.chendagoat.openclip`, and neither is touched.
+
+## Copies in a folder
+
+Under **Cloud**, openclip can keep a second copy of the clips you choose in a folder of yours. Pick one on another drive, or one
+that the app of a cloud sends on. Next to each video is a small file with its title and star, so they come back too.
+
+- New clips aren't copied by themselves, sessions can't be copied yet, and nothing is copied while you play.
+- While it's on, no storage limit deletes anything, so keep an eye on your drive.
+- Deleting a clip in openclip leaves its copy alone. To delete the copy, do it in the folder.
+- On a new PC, or after you reinstall openclip, turn it on with the same folder, and **Get it back** is next to each clip.
+- openclip only sees the folder. Whether your cloud app has sent a clip on, only that app can tell you.
 
 ## Geometry Dash
 

@@ -1,7 +1,14 @@
 //! Joins the recorder, the library and the settings. The window, tray and hotkeys all go through
 //! here, from any thread.
 
+mod copies;
+#[cfg(test)]
+mod copies_tests;
+
+pub use copies::{ExtensionStatus, LookUp, Mark, Marked, StoredCopy};
+
 use crate::{
+    cloud::files,
     games::Game,
     highlights::{Moment, Play, Plays},
     library::{self, Kind, Library, Recording},
@@ -191,6 +198,7 @@ pub struct Controller {
     /// Why the last highlight couldn't be saved, until one can be again.
     highlight_problem: Mutex<Option<String>>,
     game: Mutex<GameRun>,
+    copies: copies::Copies,
 }
 
 /// What the recorder has to do with the game that is open. Decided on while holding the recorder, so
@@ -284,7 +292,12 @@ impl Controller {
             cutting: Mutex::default(),
             highlight_problem: Mutex::default(),
             game: Mutex::default(),
+            copies: copies::Copies::open(data_dir),
         };
+        // Before anything could delete something.
+        if let Err(e) = this.settle_extension() {
+            log::warn!("could not note down that an extension is on: {e}");
+        }
         lock(&this.library).forget_foreign()?;
         this.drop_old_thumbnails();
         let _ = fs::remove_dir_all(this.data_dir.join("sounds"));
@@ -949,7 +962,8 @@ impl Controller {
         };
         let name = uncut.path.file_name().unwrap_or_default().to_string_lossy();
         let stem = name.strip_suffix(UNCUT).unwrap_or(&name);
-        let output = uncut.path.with_file_name(format!("{stem} highlight {number}.mp4"));
+        let wanted = uncut.path.with_file_name(format!("{stem} highlight {number}.mp4"));
+        let output = moving::free_name(&wanted, wanted.parent().unwrap_or(Path::new("")));
         let (start, end) = (place(play.start), place(play.end));
         ffmpeg.trim(&uncut.path, &output, start, end)?;
         let duration = ffmpeg.duration_ms(&output).unwrap_or(end - start);
@@ -994,7 +1008,10 @@ impl Controller {
     /// Whether no limit may delete yet, and so no yes counts either: nobody knows yet which recordings,
     /// stars or limits it would be for.
     fn keeps_everything(&self) -> bool {
-        self.settings().limits_lost || self.is_searching() || self.library_damaged()
+        self.settings().limits_lost
+            || self.is_searching()
+            || self.library_damaged()
+            || self.has_extension()
     }
 
     /// Whether to ask without being told to. Once for each limit, unless it changes.
@@ -1072,13 +1089,18 @@ impl Controller {
     /// yes can't count for the limit there was before.
     pub fn agree_to_limit(&self, limit_gb: u32, highlights: bool) -> Result<()> {
         let may = !self.keeps_everything();
-        self.note(|s| {
+        {
+            let mut settings = lock(&self.settings);
+            let mut new = self.with_shown_limits(settings.clone());
             if highlights {
-                (s.highlight_limit_gb, s.highlight_limit_deletes) = (limit_gb, may);
+                (new.highlight_limit_gb, new.highlight_limit_deletes) = (limit_gb, may);
             } else {
-                (s.storage_limit_gb, s.storage_limit_deletes) = (limit_gb, may);
+                (new.storage_limit_gb, new.storage_limit_deletes) = (limit_gb, may);
             }
-        })?;
+            self.set_limits_aside(&mut new, &settings)?;
+            new.save(&self.data_dir.join("settings.json"))?;
+            *settings = new;
+        }
         self.enforce_limit();
         Ok(())
     }
@@ -1170,7 +1192,9 @@ impl Controller {
         let limits = |s: &Settings| (s.storage_limit_gb, s.highlight_limit_gb);
         let (old, new) = {
             let mut settings = lock(&self.settings);
-            let mut new = edit(&settings)?.sanitized();
+            let shown = self.with_shown_limits(settings.clone());
+            let mut new = edit(&shown)?.sanitized();
+            new.extension = settings.extension;
             // The window may not have heard yet of what the recorder noted down here.
             new.started |= settings.started;
             new.limits_lost = settings.limits_lost;
@@ -1178,7 +1202,7 @@ impl Controller {
             // The yes also ends with a lower one, because what that deletes may be on a drive that
             // isn't plugged in now.
             let (storage, highlights) = (new.storage_limit_gb, new.highlight_limit_gb);
-            let (was_storage, was_highlights) = limits(&settings);
+            let (was_storage, was_highlights) = limits(&shown);
             let lower = |now, before| now != 0 && (before == 0 || now < before);
             new.storage_limit_deletes =
                 settings.storage_limit_deletes && !lower(storage, was_storage);
@@ -1200,9 +1224,11 @@ impl Controller {
             new.cs2_secret = settings.cs2_secret.clone();
             if let Some(folder) = &new.recordings_dir {
                 if new.recordings_dir != settings.recordings_dir {
+                    self.check_recordings_dir(folder)?;
                     moving::check_writable(folder)?;
                 }
             }
+            self.set_limits_aside(&mut new, &settings)?;
             new.save(&self.data_dir.join("settings.json"))?;
             (std::mem::replace(&mut *settings, new.clone()), new)
         };
@@ -1263,12 +1289,13 @@ impl Controller {
     ) -> Result<Moved> {
         let _alone = self.export()?;
         drop(lock(&self.taking_sound));
+        self.check_recordings_dir(folder)?;
+        let _nothing_sent = self.hold_copies();
         moving::check_writable(folder)?;
         if !moving::same_folder(&self.recordings_dir(), folder) {
             // First, so a crash halfway leaves the moved ones where the next start looks for them.
-            self.update_settings(Settings {
-                recordings_dir: Some(folder.to_owned()),
-                ..self.settings()
+            self.edit_settings(|now| {
+                Ok(Settings { recordings_dir: Some(folder.to_owned()), ..now.clone() })
             })?;
         }
         progress(0.0);
@@ -1334,15 +1361,21 @@ impl Controller {
     }
 
     pub fn rename(&self, id: u64, title: &str) -> Result<()> {
-        lock(&self.library).rename(id, title)
+        lock(&self.library).rename(id, title)?;
+        self.note_change(id);
+        Ok(())
     }
 
     pub fn set_favorite(&self, id: u64, favorite: bool) -> Result<()> {
-        lock(&self.library).set_favorite(id, favorite)
+        lock(&self.library).set_favorite(id, favorite)?;
+        self.note_change(id);
+        Ok(())
     }
 
     pub fn delete(&self, id: u64) -> Result<()> {
+        let copy = self.copy_of(id);
         lock(&self.library).delete(id)?;
+        self.note_deleted(copy);
         let _ = fs::remove_file(self.thumbnail_path(id));
         self.drop_sounds(|of| of == id);
         Ok(())
@@ -1582,7 +1615,7 @@ impl Controller {
     /// that they may delete.
     fn enforce_limit(&self) {
         let settings = self.settings();
-        if settings.limits_lost {
+        if settings.limits_lost || self.has_extension() {
             return;
         }
         let limits = [
@@ -1604,7 +1637,8 @@ impl Controller {
         let folder = self.recordings_dir();
         let cuts = files_in(&folder).filter(|p| is_unfinished_cut(p));
         let copies = files_in(&folder.join("Discord")).filter(|p| is_unfinished_copy(p));
-        for path in cuts.chain(copies) {
+        let fetched = files_in(&folder).filter(|p| files::is_unfinished(p));
+        for path in cuts.chain(copies).chain(fetched) {
             if let Err(e) = fs::remove_file(&path) {
                 log::warn!("could not delete {}: {e}", path.display());
             }
@@ -2512,6 +2546,21 @@ mod tests {
             ]
         );
         assert!(c.save_highlights().is_empty() && c.recordings().len() == 2);
+    }
+
+    /// Which takes a clock that was set back, or a copy that someone put there.
+    #[test]
+    fn a_highlight_never_replaces_a_file() {
+        let (dir, c, _) = filming();
+        c.start().unwrap();
+        let taken = dir.path().join("videos/Clip 2026-01-01 00-00-01 highlight 1.mp4");
+        fs::create_dir_all(taken.parent().unwrap()).unwrap();
+        fs::write(&taken, "another").unwrap();
+        add(&c, vec![kill(22, "competitive")]);
+        let made = c.save_highlights();
+        assert_eq!(made.len(), 1, "{:?}", c.highlight_problem());
+        assert!(made[0].is_highlight() && made[0].path != taken, "{:?}", made[0].path);
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "another");
     }
 
     #[test]

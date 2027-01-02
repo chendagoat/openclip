@@ -1,4 +1,4 @@
-use crate::{store, Error, Result};
+use crate::{cloud::files, store, Error, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -225,6 +225,23 @@ impl Library {
         Ok(recording)
     }
 
+    /// Lists a recording with everything that is known about it, under a number of its own. Its file
+    /// may still have to arrive.
+    pub fn restore(&mut self, recording: Recording) -> Result<Recording> {
+        let recording = Recording { id: self.index.next_id, ..recording };
+        self.index.recordings.retain(|r| r.path != recording.path);
+        self.index.next_id += 1;
+        self.index.recordings.push(recording.clone());
+        self.save()?;
+        Ok(recording)
+    }
+
+    /// Stops listing a recording and leaves its file alone.
+    pub fn forget(&mut self, id: u64) -> Result<()> {
+        self.index.recordings.retain(|r| r.id != id);
+        self.save()
+    }
+
     /// Changes the title. A blank title is ignored.
     pub fn rename(&mut self, id: u64, title: &str) -> Result<()> {
         let title = title.trim();
@@ -377,6 +394,12 @@ impl Library {
     }
 }
 
+/// The month in a file's name, as in "2026-12".
+pub(crate) fn month_of(path: &Path) -> Option<String> {
+    read_name(path)?;
+    Some(path.file_name()?.to_str()?.split_once(' ')?.1.get(..7)?.to_owned())
+}
+
 /// What kind of recording a file is, or `None` if openclip didn't make it. People have videos of
 /// their own in the same folder, so only names that start the way openclip writes them count, such
 /// as "Clip 2026-12-31 19-07-00 trim 1.mp4".
@@ -409,6 +432,10 @@ pub(crate) fn is_ours(path: &Path) -> bool {
 fn read_name(path: &Path) -> Option<(Kind, &str)> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".mp4").filter(|s| !s.ends_with(".part"))?;
+    // A copy, which someone may have laid into the folder by hand.
+    if files::id_in(stem).is_some() {
+        return None;
+    }
     let (word, rest) = stem.split_once(' ')?;
     let kind = match word {
         "Clip" => Kind::Clip,

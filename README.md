@@ -6,7 +6,7 @@
 
 **Hit the shot, press a key, keep the clip.**
 
-openclip exists because instant replay shouldn't need an account, a bloated launcher or someone else's cloud.<br>
+openclip exists because instant replay shouldn't need an account or a bloated launcher. Your clips stay yours, and go nowhere unless you choose it.<br>
 Free and open source, for Windows, Mac and Linux.
 
 <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe"><img src="docs/images/download-windows-x64.svg" height="58" alt="Download for Windows, x64"></a>
@@ -38,6 +38,7 @@ you never left the game.
 - **Show your friends.** One button makes a version that fits Discord's 20 MB, or 10 MB if you like, and you paste it straight into the chat. Another copies the file as it is.
 - **Updates itself.** When there's a new version, one button downloads it, installs it and opens openclip again. Nothing is installed until you press it.
 - **Never tidy up.** Set a storage limit, and the oldest clips make room for new ones, once you've said they may. openclip also tells you before your drive is full. Highlights have a limit of their own, so they never push out your clips. What you star stays.
+- **Keep a second copy.** Under **Cloud**, pick a folder, such as one on another drive or one that your cloud app sends on, and back up the clips you choose. You can get them back from there, also after you reinstall openclip. While it's on, no storage limit deletes anything.
 
 | Keep just the good part | See what a setting does before you need it |
 |---|---|
@@ -125,9 +126,13 @@ rest, including everything the installer adds.
 
 ## Privacy
 
-Your clips are yours. There's no account to make and no server for them to go to, and nobody is counting how often
-you play. Twice a day openclip asks GitHub if there's a newer version, without saying anything about you or your
+Your clips are yours. There's no account to make, openclip has no server for them to go to, and nobody is counting how often
+you play. They stay on your computer, unless you turn on copies under **Cloud** and choose clips for it. Those go to the
+folder that you picked, and if a cloud app sends that folder on, to that cloud. Twice a day openclip asks GitHub if there's a newer version, without saying anything about you or your
 clips. You can switch that off in Settings.
+
+openclip keeps a small log on your computer of what went wrong, 1 MB at most, and never sends it. If you report a problem,
+**Copy report** in Settings gives you text to paste. It leaves out your name, your folders and the titles of your clips.
 
 For highlights, openclip adds one small file to Counter-Strike 2's `cfg` folder, `gamestate_integration_openclip.cfg`. It makes
 the game tell openclip, on your own computer, how many kills you have. That's a feature of the game itself: openclip doesn't

@@ -9,7 +9,7 @@ LangString appRunningOkKill ${LANG_ENGLISH} "{{product_name}} is still running a
 LangString chooseHowToInstall ${LANG_ENGLISH} "Choose how to install version ${VERSION}."
 LangString chooseMaintenanceOption ${LANG_ENGLISH} "Choose what to do."
 LangString createDesktop ${LANG_ENGLISH} "Create desktop shortcut"
-LangString deleteAppData ${LANG_ENGLISH} "Also delete settings and clip titles. Your clips are kept."
+LangString deleteAppData ${LANG_ENGLISH} "Also delete settings and clip titles. Your clips and their copies are kept."
 LangString dontUninstall ${LANG_ENGLISH} "Install over it and keep your settings (recommended)"
 LangString dontUninstallDowngrade ${LANG_ENGLISH} "Install over it (not available for an older version)"
 LangString failedToKillApp ${LANG_ENGLISH} "{{product_name}} didn't close. Please quit it from its tray icon, then try again."

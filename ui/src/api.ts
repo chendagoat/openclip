@@ -12,6 +12,52 @@ export interface Recording {
   game: string | null;
   /** openclip saved it by itself. */
   highlight?: boolean;
+  /** What is known about its copy. Missing if it has none, or no extension is on. */
+  copy?: Marked;
+}
+
+export interface Marked {
+  state: "waiting" | "sending" | "copied" | "gone" | "unsure";
+  /** When the copy was last seen whole. */
+  checked_at: string | null;
+  /** Why it couldn't be made yet. */
+  problem: string | null;
+}
+
+/** The player's own storage that clips are copied to. */
+export interface Extension {
+  on: "folder" | null;
+  /** openclip no longer knows which one was on, and deletes nothing until the player says. */
+  lost: boolean;
+  /** A newer openclip has set it up. */
+  newer: boolean;
+  folder: string | null;
+  /** The copies are on the same drive as the recordings. */
+  same_drive: boolean;
+  /** The storage limits that were set before it was turned on, until they are set again. */
+  limits: { storage_gb: number; highlight_gb: number } | null;
+  waiting: number;
+  copied: number;
+  /** How far along the clip that is being sent is, from 0 to 1. */
+  sending: number | null;
+  paused: boolean;
+  problem: string | null;
+}
+
+/** A clip in that storage. */
+export interface StoredCopy {
+  id: string;
+  title: string;
+  favorite: boolean;
+  highlight: boolean;
+  game: string | null;
+  recorded_at: string;
+  duration_ms: number;
+  size_bytes: number;
+  /** The same recording on this computer. */
+  here: number | null;
+  /** Only the information about it is there. */
+  missing: boolean;
 }
 
 export interface Amount {
@@ -146,6 +192,7 @@ export interface Snapshot {
   games: Connection[];
   /** Whether openclip can show itself on Discord. */
   discord: boolean;
+  extension: Extension;
   media_url: string;
   thumbnails_url: string;
   has_ffmpeg: boolean;
@@ -229,6 +276,20 @@ export const api = {
   openUpdate: () => invoke("open_update"),
   /** Closes openclip if it works, and opens it as the new one. */
   installUpdate: () => invoke("install_update"),
+  turnOnFolder: (folder: string) => invoke("turn_on_folder", { folder }),
+  turnOffExtension: () => invoke("turn_off_extension"),
+  backUp: (ids: number[]) => invoke<number>("back_up", { ids }),
+  /** All of them without an ID. */
+  cancelBackUp: (id: number | null) => invoke("cancel_back_up", { id }),
+  pauseCopies: (paused: boolean) => invoke("pause_copies", { paused }),
+  retryCopies: () => invoke("retry_copies"),
+  /** Asks the storage itself whether a whole copy is there. */
+  lookUp: (id: number) => invoke<"off" | "whole" | "unsure">("look_up", { id }),
+  copies: () => invoke<StoredCopy[]>("copies"),
+  getBack: (id: string) => invoke<Recording>("get_back", { id }),
+  cancelGetBack: () => invoke("cancel_get_back"),
+  /** Text about openclip itself, without names, titles or folders. */
+  copyReport: () => invoke("copy_report"),
   pauseHotkeys: () => invoke("pause_hotkeys"),
   resumeHotkeys: () => invoke("resume_hotkeys"),
 };

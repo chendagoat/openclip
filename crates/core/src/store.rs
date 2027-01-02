@@ -1,6 +1,6 @@
 //! JSON files that survive a crash halfway through a write.
 
-use crate::Result;
+use crate::{stops, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     fs,
@@ -73,7 +73,9 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     file.write_all(&serde_json::to_vec_pretty(value)?)?;
     file.sync_all()?;
     drop(file);
+    stops::here();
     fs::rename(&tmp, path)?;
+    stops::here();
     Ok(())
 }
 

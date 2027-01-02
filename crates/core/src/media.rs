@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{cloud::files, Error, Result};
 use serde::Deserialize;
 use std::{
     fs,
@@ -136,7 +136,9 @@ impl Ffmpeg {
         if end_ms <= start_ms {
             return Err(Error::BadTrim);
         }
-        self.write_output(output, |cmd, tmp| {
+        // This is somebody's video, and so may be whatever has taken the name in the meantime.
+        let name = |tmp: &Path, output: &Path| files::take_name(tmp, output);
+        self.write_named(output, name, |cmd, tmp| {
             cmd.args(["-ss", &seconds(start_ms)])
                 .arg("-i")
                 .arg(input)
@@ -174,8 +176,19 @@ impl Ffmpeg {
         })
     }
 
-    /// Runs ffmpeg into a temporary file, so a failure never leaves half an output behind.
+    /// Writes a file that can be made again at any time, and so replaces an older one.
     fn write_output(&self, output: &Path, build: impl FnOnce(&mut Command, &Path)) -> Result<()> {
+        self.write_named(output, |tmp, output| fs::rename(tmp, output), build)
+    }
+
+    /// Runs ffmpeg into a temporary file, so a failure never leaves half an output behind. `name`
+    /// then gives it its own.
+    fn write_named(
+        &self,
+        output: &Path,
+        name: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+        build: impl FnOnce(&mut Command, &Path),
+    ) -> Result<()> {
         let ext = output.extension().unwrap_or_default().to_string_lossy();
         let tmp = output.with_extension(format!("part.{ext}"));
         let mut cmd = self.background_command();
@@ -187,7 +200,7 @@ impl Ffmpeg {
             let _ = fs::remove_file(&tmp);
             return Err(Error::Ffmpeg(last_line(&String::from_utf8_lossy(&out.stderr))));
         }
-        fs::rename(&tmp, output).inspect_err(|_| drop(fs::remove_file(&tmp)))?;
+        name(&tmp, output).inspect_err(|_| drop(fs::remove_file(&tmp)))?;
         Ok(())
     }
 
@@ -358,6 +371,7 @@ mod tests {
         let out = dir.path().join("out.mp4");
         let cut = |game, microphone| {
             let sound = Sound::new(Levels { game, microphone }, SPLIT);
+            let _ = fs::remove_file(&out);
             ff.cut(&input, &out, (2_700, 5_000), &sound).unwrap();
             assert!((2_250..=2_350).contains(&ff.duration_ms(&out).unwrap()));
             (ff.sound_tracks(&out).unwrap(), loudness(&ff, &out, 440), loudness(&ff, &out, 3_000))
@@ -376,6 +390,10 @@ mod tests {
         let text = listen(&ff, &out, "silencedetect=noise=-40dB:d=0.1");
         let begins = text.split("silence_end: ").nth(1).unwrap().split(' ').next().unwrap();
         assert!((begins.parse::<f32>().unwrap() - 0.3).abs() < 0.03, "{begins}");
+        let before = fs::read(&out).unwrap();
+        ff.cut(&input, &out, (0, 1_000), &Sound::Silent).unwrap_err();
+        assert!(fs::read(&out).unwrap() == before, "a cut never replaces a file");
+        fs::remove_file(&out).unwrap();
         ff.cut(&input, &out, (0, 1_000), &Sound::Silent).unwrap();
         assert_eq!(ff.sound_tracks(&out).unwrap(), 0);
 
