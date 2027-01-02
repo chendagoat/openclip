@@ -2,7 +2,9 @@
 //! The requests say nothing about this computer or its clips.
 
 use crate::{
+    alert,
     app::{self, AppState},
+    commands,
     install::{Ready, Way},
 };
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,18 @@ pub struct Update {
     /// What to install, if openclip can do that by itself here.
     #[serde(rename = "installs", serialize_with = "is_some")]
     package: Option<Package>,
+}
+
+impl Update {
+    pub fn installs(&self) -> bool {
+        self.package.is_some()
+    }
+
+    /// What the tray's menu calls it, the same as the button in the window.
+    pub fn offer(&self) -> String {
+        let what = if self.installs() { "Update to" } else { "Get openclip" };
+        format!("{what} {}", self.version)
+    }
 }
 
 /// A file of a release.
@@ -137,6 +151,15 @@ fn agent(set: impl FnOnce(Config) -> Config) -> ureq::Agent {
     set(config).build().into()
 }
 
+/// For downloads: however long it takes, as long as something arrives.
+fn patient() -> ureq::Agent {
+    agent(|c| {
+        c.timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+    })
+}
+
 /// Downloads the update, gets it ready, and closes openclip, which then opens as the new one. Sends
 /// "updating" with how much has arrived, from 0 to 1.
 pub fn install(app: &AppHandle) -> Result<(), String> {
@@ -183,6 +206,25 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     }
 }
 
+/// For the tray: installs the update with the window open to show how far it is, or opens the page
+/// where openclip can't install it.
+pub fn take(app: &AppHandle) {
+    let Some(update) = app.state::<AppState>().update.lock().unwrap().clone() else { return };
+    if update.installs() {
+        app::show_window(app);
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let result =
+            if update.installs() { install(&app) } else { commands::open_update(app.clone()) };
+        if let Err(e) = result {
+            log::warn!("the update from the tray: {e}");
+            alert::sound();
+            let _ = app.emit("failed", e);
+        }
+    });
+}
+
 /// Puts the new one in place. To be called as openclip closes, once everything is saved.
 pub fn finish(ready: Ready, recording: bool) {
     if let Err(e) = ready.finish(recording) {
@@ -213,14 +255,8 @@ fn get(app: &AppHandle, package: &Package) -> Result<PathBuf, String> {
     if is_right(&file, package) {
         return Ok(file);
     }
-    let agent = agent(|c| {
-        // However long it takes, as long as something arrives.
-        c.timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-    });
     let state = app.state::<AppState>();
-    download(&agent, package, &file, |done| {
+    download(&patient(), package, &file, |done| {
         *state.updating.lock().unwrap() = Some(done);
         let _ = app.emit("updating", done);
     })?;
@@ -379,6 +415,16 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_installs_whatever_the_window_would() {
+        let package = Package { url: "u".into(), bytes: 1, hash: "h".into() };
+        let update = |package| Update { version: "1.0.0".into(), url: "u".into(), package };
+        let (can, cannot) = (update(Some(package)), update(None));
+        assert!(can.installs() && !cannot.installs());
+        assert_eq!(can.offer(), "Update to 1.0.0");
+        assert_eq!(cannot.offer(), "Get openclip 1.0.0");
+    }
+
+    #[test]
     fn a_download_is_whole_and_right_or_gone() {
         let content: Vec<u8> = (0..300_000u32).map(|n| n as u8).collect();
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -413,6 +459,18 @@ mod tests {
             let (result, _, right) = try_it(bad);
             assert!(result.is_err() && !right && !file.exists(), "{bad}");
         }
+    }
+
+    /// The whole way up to starting the installer, as an older openclip would go it.
+    #[test]
+    #[ignore = "downloads the latest release from GitHub"]
+    fn gets_the_real_release() {
+        let update = newer(latest().unwrap().unwrap(), "0.0.1", Some(crate::install::PACKAGE));
+        let package = update.unwrap().package.expect("a file for this system");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("update");
+        download(&patient(), &package, &file, |_| {}).unwrap();
+        assert!(is_right(&file, &package));
     }
 
     #[test]
