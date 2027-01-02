@@ -2,6 +2,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import { onDestroy, setContext } from "svelte";
   import { api, type Microphone, type Moved, type Settings, type Snapshot } from "./api";
+  import { limitEffect } from "./copies";
   import { effects, folderEffect, forProcessor, lighter, movedMessage } from "./effects";
   import { fits } from "./find";
   import { duration, hotkey } from "./format";
@@ -368,7 +369,7 @@
         </div>
       {/if}
     </Row>
-    <Row name="Space to use, in gigabytes" also="storage gb limit disk drive delete" effect={does.limit}>
+    <Row name="Space to use, in gigabytes" also="storage gb limit disk drive delete" effect={limitEffect(snap, "storage_gb", does.limit)}>
       <Limit
         label="Space to use"
         value={s.storage_limit_gb}

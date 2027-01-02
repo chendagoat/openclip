@@ -1,4 +1,4 @@
-use crate::{cs2, games::Game, store, Result};
+use crate::{cloud::Extension, cs2, games::Game, store, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -90,6 +90,9 @@ pub struct Settings {
     pub saved_popup: bool,
     /// Show on Discord that openclip is on, and for which game.
     pub discord_presence: bool,
+    /// Which extension is on. What belongs to it is in `cloud.json`, and this is a second sign: as
+    /// long as there is either, no limit deletes anything.
+    pub extension: Option<Extension>,
     /// Lets Wayland reuse the screen picked last time instead of asking again.
     pub wayland_token: Option<String>,
 }
@@ -133,6 +136,7 @@ impl Default for Settings {
             highlight_limit_gb: 10,
             saved_popup: true,
             discord_presence: false,
+            extension: None,
             wayland_token: None,
         }
     }

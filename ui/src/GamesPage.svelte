@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, type Snapshot } from "./api";
+  import { limitEffect } from "./copies";
   import { highlightLimit } from "./effects";
   import { games, type Game } from "./games";
   import Cs2Options from "./Cs2Options.svelte";
@@ -71,7 +72,7 @@
   <div>
     <Row
       name="Space for highlights, in gigabytes"
-      effect={highlightLimit(snap.settings.highlight_limit_gb, snap.highlight_bytes, snap.settings.highlight_limit_deletes)}
+      effect={limitEffect(snap, "highlight_gb", highlightLimit(snap.settings.highlight_limit_gb, snap.highlight_bytes, snap.settings.highlight_limit_deletes))}
     >
       <Limit
         label="Space for highlights"

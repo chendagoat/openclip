@@ -6,7 +6,7 @@
 <script lang="ts">
   import { onMount, untrack, type Snippet } from "svelte";
   import { api, type Cut, type Recording } from "./api";
-  import Confirm from "./Confirm.svelte";
+  import DeleteQuestion from "./DeleteQuestion.svelte";
   import Discord from "./Discord.svelte";
   import { discord } from "./effects";
   import { clock, displayTitle, size, timecode } from "./format";
@@ -22,6 +22,8 @@
     recording: Recording;
     mediaUrl: string;
     canTrim: boolean;
+    /** An extension is on, so there may be a copy. */
+    extension: boolean;
     /** What a copy for Discord has to fit in, in megabytes. */
     limit: number;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
@@ -43,6 +45,7 @@
     recording,
     mediaUrl,
     canTrim,
+    extension,
     limit,
     attempt,
     compressing,
@@ -516,14 +519,7 @@
 
       <div class="end">
         {#if confirming}
-          <Confirm
-            question={`Delete “${shownTitle}”?`}
-            effect={`It frees ${size(recording.size_bytes)} and can't be brought back.`}
-            keep="Keep it"
-            go="Delete for good"
-            onkeep={() => (confirming = false)}
-            ongo={remove}
-          />
+          <DeleteQuestion {recording} {extension} onkeep={() => (confirming = false)} ongo={remove} />
         {:else}
           <button class="button quiet delete" title="Or press Delete" onclick={ask}>Delete recording</button>
         {/if}

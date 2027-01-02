@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { Recording } from "./api";
+  import { markOf } from "./copies";
   import { clock, displayTitle, duration, size } from "./format";
   import { glow } from "./glow";
   import Star from "./Star.svelte";
@@ -38,6 +39,7 @@
   let picture = $state<"loading" | "ready" | "none">("loading");
   const created = $derived(new Date(recording.created_at));
   const title = $derived(displayTitle(recording.title, created));
+  const mark = $derived(markOf(recording.copy));
 </script>
 
 <script module lang="ts">
@@ -77,6 +79,7 @@
           {duration(recording.duration_ms)}
         {/if}
       </span>
+      {#if mark}<span class="tag mark mono" title={mark.long}>{mark.short}</span>{/if}
     </span>
     <span class="title" {title}>{title}</span>
     <span class="meta mono muted">{sized ? day.format(created) : clock(created)} / {(!sized && recording.game) || size(recording.size_bytes)}</span>
@@ -167,6 +170,10 @@
     border-radius: 5px;
     font-size: 11px;
     line-height: 20px;
+  }
+  .mark {
+    left: auto;
+    right: 8px;
   }
   .auto {
     color: var(--amber);

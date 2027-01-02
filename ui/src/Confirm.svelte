@@ -6,10 +6,12 @@
     effect: string;
     keep: string;
     go: string;
+    /** Something has to be found out first. */
+    waiting?: boolean;
     onkeep: () => void;
     ongo: () => unknown;
   }
-  let { question, effect, keep, go, onkeep, ongo }: Props = $props();
+  let { question, effect, keep, go, waiting = false, onkeep, ongo }: Props = $props();
   let safe: HTMLButtonElement;
   let busy = $state(false);
   // Enter right after asking keeps things as they are.
@@ -23,7 +25,7 @@
     <button class="button" bind:this={safe} onclick={onkeep}>{keep}</button>
     <button
       class="button quiet"
-      disabled={busy}
+      disabled={busy || waiting}
       onclick={async () => {
         busy = true;
         await ongo();
