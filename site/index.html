@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Nothing from anywhere else, and no scripts. The privacy page says so. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" />
+    <title>openclip: hit the shot, press a key, keep the clip</title>
+    <meta name="description" content="A free, open source clipping app for PC games. It holds the last 30 seconds, and a key saves them on your own computer." />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the text</a>
+    <header class="top wide">
+      <a class="name" href="./" aria-current="page">openclip</a>
+      <nav aria-label="Pages">
+        <a href="privacy.html">Privacy</a>
+        <a href="https://github.com/chendagoat/openclip">Code</a>
+        <a href="https://github.com/chendagoat/openclip/releases/latest">All downloads</a>
+      </nav>
+    </header>
+    <main id="main" class="wide">
+      <section class="hero">
+        <h1>Hit the shot, press a key, keep the clip.</h1>
+        <p>
+          openclip is a free app that records your games. While it's on, it holds the last 30 seconds. When something
+          good happens, press <kbd>F8</kbd>, and they're saved on your computer. You never leave the game.
+        </p>
+        <div aria-hidden="true">
+          <div class="film"><i style="--n: 0"></i><i style="--n: 1"></i><i style="--n: 2"></i><i style="--n: 3"></i><i style="--n: 4"></i><i style="--n: 5"></i><i style="--n: 6"></i><i style="--n: 7"></i><i style="--n: 8"></i><i style="--n: 9"></i><i style="--n: 10"></i><i style="--n: 11"></i><i style="--n: 12"></i><i style="--n: 13"></i><i style="--n: 14"></i><i style="--n: 15"></i><i style="--n: 16"></i><i style="--n: 17"></i><i style="--n: 18"></i><i style="--n: 19"></i><i style="--n: 20"></i><i style="--n: 21"></i><i style="--n: 22"></i><i style="--n: 23"></i><i style="--n: 24"></i><i style="--n: 25"></i><i style="--n: 26"></i><i style="--n: 27"></i><i style="--n: 28"></i><i style="--n: 29"></i></div>
+          <div class="ends"><span>-0:30</span><span>now</span></div>
+        </div>
+        <div class="get">
+          <a class="button" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe">Download for Windows</a>
+          <span>
+            Mac: <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-apple-silicon.dmg">M chip</a> or
+            <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-intel.dmg">Intel</a>
+          </span>
+          <span>
+            Linux: <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb">Ubuntu</a> or
+            <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage">AppImage</a>
+          </span>
+        </div>
+      </section>
+
+      <figure>
+        <img
+          src="library.webp"
+          width="2560"
+          height="1600"
+          alt="The openclip library: clips and sessions grouped by day, with the recorder on the left"
+        />
+        <figcaption class="muted"><small>The app is real, the matches aren't. These are drawn scenes.</small></figcaption>
+      </figure>
+
+      <section class="part">
+        <h2>What it does</h2>
+        <dl class="things">
+          <div>
+            <dt>Saves what just happened</dt>
+            <dd>Clips reach back 15 seconds to 5 minutes. <kbd>F9</kbd> records a whole match.</dd>
+          </div>
+          <div>
+            <dt>Catches highlights for you</dt>
+            <dd>In Counter-Strike 2 it can keep every kill, and in Geometry Dash your completed levels and new bests.</dd>
+          </div>
+          <div>
+            <dt>Trims and shares</dt>
+            <dd>Cut a clip down without losing quality, or make a copy that is small enough for Discord.</dd>
+          </div>
+          <div>
+            <dt>Keeps your drive tidy</dt>
+            <dd>Set a storage limit, and the oldest clips make room for new ones once you've said they may. Favorites stay.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="part" id="cloud">
+        <h2>A second copy, in storage that is yours</h2>
+        <div class="text">
+          <p>
+            <strong>Coming in 0.3.1.</strong> openclip will copy the clips you choose to your own Google Drive, OneDrive
+            or Dropbox, or to a folder, and bring them back when you need them.
+          </p>
+          <p>
+            For that you sign in with Google, Microsoft or Dropbox, and allow openclip to store files there. It uses that
+            access to save your clips, to check that the copies are whole, to list them and to get them back. For nothing
+            else. All of it is off until you turn it on.
+          </p>
+          <p>
+            Your clips go straight from your computer to your storage. openclip has no server in between. The
+            <a href="privacy.html">privacy policy</a> has the details.
+          </p>
+        </div>
+      </section>
+
+      <section class="part">
+        <h2>Good to know first</h2>
+        <div class="text">
+          <p>
+            openclip is early. It is furthest along on Windows, and nobody has played on a Mac with it yet.
+            <a href="https://github.com/chendagoat/openclip#where-it-stands">What works right now</a>
+          </p>
+          <p>
+            It isn't signed yet, so Windows and macOS warn you the first time.
+            <a href="https://github.com/chendagoat/openclip/blob/main/docs/install.md">How to install it</a>
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer class="wide">
+      <p>openclip is made by <a href="https://github.com/chendagoat">chendagoat</a>. Free and open source, under GPL-3.0-or-later.</p>
+      <p class="ends-links"><a href="privacy.html">Privacy policy</a> <a href="https://github.com/chendagoat/openclip/issues">Ask or report a problem</a></p>
+    </footer>
+  </body>
+</html>

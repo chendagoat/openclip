@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Nothing from anywhere else, and no scripts. The privacy page says so. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" />
+    <title>Privacy policy: openclip</title>
+    <meta name="description" content="What openclip stores, what it sends and to whom, and how to delete it." />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to the text</a>
+    <header class="top wide">
+      <a class="name" href="./">openclip</a>
+      <nav aria-label="Pages">
+        <a href="privacy.html" aria-current="page">Privacy</a>
+        <a href="https://github.com/chendagoat/openclip">Code</a>
+        <a href="https://github.com/chendagoat/openclip/releases/latest">All downloads</a>
+      </nav>
+    </header>
+    <main id="main" class="wide">
+      <div class="page">
+        <h1>Privacy policy</h1>
+        <p class="muted"><small>For the openclip app and this website. Last changed on January 1, 2027.</small></p>
+        <div class="short">
+          <p>
+            <strong>Your clips stay on your computer unless you choose to copy them.</strong> openclip has no accounts and
+            no server. Its maker never receives your clips, your sign-ins or anything about how you play.
+          </p>
+          <p>There are no ads, no tracking and no statistics, and nothing is sold.</p>
+        </div>
+
+      <section class="part" id="computer">
+        <h2>What stays on your computer</h2>
+        <div class="text">
+          <ul>
+            <li><strong>Recordings.</strong> What is on your screen, or only your game, with its sound. Your microphone only if you turn it on. Until you save a clip, the last seconds are only held in memory.</li>
+            <li><strong>When it records.</strong> Once you turn the recorder on. It also turns on by itself while you play Counter-Strike 2, which openclip tells you the first time, and for other games only after you said yes. <strong>Games</strong> has the switches.</li>
+            <li><strong>The list of your recordings.</strong> Titles, stars, games, dates and small preview pictures.</li>
+            <li><strong>Your settings,</strong> such as your hotkeys and the folder for your recordings.</li>
+            <li><strong>What games report.</strong> For highlights, Counter-Strike 2 and Geometry Dash tell openclip on the same computer about things like kills and completed levels. For that, openclip adds a small file to Counter-Strike 2, and a small mod to Geometry Dash if you turn that on. Nothing of it is passed on.</li>
+            <li><strong>A small log</strong> of what went wrong, from 0.3.1 on. It can hold file and folder names, and stays at about 1 MB. openclip doesn't send it. <strong>Copy report</strong> in Settings leaves those names out, and you decide whether to paste it anywhere.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="part" id="sends">
+        <h2>What openclip sends by itself</h2>
+        <div class="text">
+          <p>Twice a day it asks GitHub whether there is a newer version. As with any website, GitHub sees your internet address, and that openclip is asking. Nothing about you or your clips goes along. You can switch this off in Settings. If you press the button to update, the new version is downloaded from GitHub too.</p>
+          <p>Copies for Discord are made on your computer, and go nowhere until you paste them.</p>
+          <p>GitHub handles what it sees under <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">its own privacy statement</a>.</p>
+          <p>On Windows, Microsoft's WebView2 draws openclip's window. It is a part of Windows that Microsoft looks after, under <a href="https://privacy.microsoft.com/privacystatement">Microsoft's privacy statement</a>. If it's missing, the installer downloads it from Microsoft.</p>
+        </div>
+      </section>
+
+      <section class="part" id="cloud">
+        <h2>If you connect Google Drive, OneDrive or Dropbox</h2>
+        <div class="text">
+          <p>This comes with openclip 0.3.1, and is off until you turn it on. You sign in on the provider's own page in your browser. openclip never sees your password.</p>
+
+          <h3>What openclip can access</h3>
+          <div class="table">
+            <table>
+              <thead><tr><th scope="col">Storage</th><th scope="col">What you allow</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Google Drive</th><td>Only files that openclip made itself, or that you open with it (<code>drive.file</code>). It can't see the rest of your Drive.</td></tr>
+                <tr><th scope="row">Dropbox</th><td>Only openclip's own folder under Apps.</td></tr>
+                <tr><th scope="row">OneDrive</th><td>Only openclip's own folder, if Microsoft allows that for your account. Otherwise Microsoft asks you for access to all your files. openclip then still only reads and changes what is in its own folder.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>openclip also reads the name or address of the account and how much space is free, to show you which account is connected and whether a clip fits.</p>
+
+          <h3>What it stores there</h3>
+          <p>For each clip you choose: the video, a preview picture, and a small file with its title, star, game, date, length and checksums. If you rename a clip that has a copy or change its star, openclip updates that small file by itself.</p>
+
+          <h3>What it uses this for</h3>
+          <p>To save your copies, check that they're whole, list them, and get them back when you ask. For nothing else: not for ads, not to learn about you, and not to train AI.</p>
+
+          <h3>Who else gets it</h3>
+          <p>Nobody. Your files go straight from your computer to the provider you chose, over an encrypted connection. openclip's maker can't see them, and openclip doesn't pass anything on to others. The provider handles your files under its own policy: <a href="https://policies.google.com/privacy">Google</a>, <a href="https://privacy.microsoft.com/privacystatement">Microsoft</a>, <a href="https://www.dropbox.com/privacy">Dropbox</a>.</p>
+
+          <h3>How your sign-in is kept</h3>
+          <p>On your computer only, encrypted, with the key in your system's own password store. If your system has none, openclip doesn't keep the sign-in, and you sign in again. Turning the connection off removes it from your computer.</p>
+
+          <h3>Google's rules</h3>
+          <p>openclip's use and transfer to any other app of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+        </div>
+      </section>
+
+      <section class="part" id="folder">
+        <h2>If you use a folder for copies</h2>
+        <div class="text">
+          <p>From 0.3.1 on, openclip can also copy clips to a folder that you pick. It sends nothing over the internet for that. If another app sends that folder on, such as the one of iCloud or a NAS, that app's own policy counts.</p>
+        </div>
+      </section>
+
+      <section class="part" id="delete">
+        <h2>How to delete your data</h2>
+        <div class="text">
+          <ul>
+            <li><strong>Recordings:</strong> delete them in openclip, or delete the files in your recordings folder.</li>
+            <li><strong>Copies in the cloud:</strong> delete them in Google Drive, OneDrive or Dropbox. Deleting a clip in openclip leaves its copy there on purpose, and so does turning the connection off. They may stay in the provider's trash for a while.</li>
+            <li><strong>openclip's access:</strong> turn the connection off in openclip, and remove openclip from your account at <a href="https://myaccount.google.com/connections">Google</a>, <a href="https://account.microsoft.com/privacy/app-access">Microsoft</a> or <a href="https://www.dropbox.com/account/connected_apps">Dropbox</a>. Your copies stay.</li>
+            <li><strong>Settings, titles and the log:</strong> on Windows, tick the box for it when you uninstall openclip. On Mac and Linux, delete openclip's folder. <a href="https://github.com/chendagoat/openclip/blob/main/docs/install.md">Where everything is</a></li>
+          </ul>
+          <p>openclip keeps nothing else about you, so there is nothing to ask its maker to delete. Data stays until you delete it.</p>
+        </div>
+      </section>
+
+      <section class="part" id="website">
+        <h2>This website</h2>
+        <div class="text">
+          <p>It has no cookies, no scripts and nothing that counts visitors. It is hosted on GitHub Pages, and GitHub may log your internet address to keep it secure.</p>
+        </div>
+      </section>
+
+      <section class="part" id="contact">
+        <h2>Changes and questions</h2>
+        <div class="text">
+          <p>If openclip starts to handle your data in another way, this page changes before that version comes out, and the release notes say so. Every earlier version of this page is <a href="https://github.com/chendagoat/openclip/commits/main/site/privacy.html">public</a>.</p>
+          <p>openclip is made by <a href="https://github.com/chendagoat">chendagoat</a>, who is responsible for how it handles your data. Ask anything in <a href="https://github.com/chendagoat/openclip/issues">the issues on GitHub</a>. Everyone can read those, so leave out anything private.</p>
+        </div>
+      </section>
+      </div>
+    </main>
+    <footer class="wide">
+      <p>openclip is made by <a href="https://github.com/chendagoat">chendagoat</a>. Free and open source, under GPL-3.0-or-later.</p>
+      <p class="ends-links"><a href="privacy.html">Privacy policy</a> <a href="https://github.com/chendagoat/openclip/issues">Ask or report a problem</a></p>
+    </footer>
+  </body>
+</html>
