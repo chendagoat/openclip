@@ -2897,7 +2897,7 @@ dependencies = [
 
 [[package]]
 name = "openclip"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "arboard",
  "chrono",
@@ -2924,7 +2924,7 @@ dependencies = [
 
 [[package]]
 name = "openclip-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "openclip-engine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "display-info",
