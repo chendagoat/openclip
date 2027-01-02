@@ -3,12 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <!-- Nothing from anywhere else, and no scripts. The privacy page says so. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" />
+    <!-- Nothing from anywhere else, and nothing may be sent anywhere. The privacy page says so. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" />
     <title>openclip: hit the shot, press a key, keep the clip</title>
     <meta name="description" content="A free, open source clipping app for PC games. It holds the last 30 seconds, and a key saves them on your own computer." />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/plus-jakarta-sans.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />
+    <script src="demo.js" type="module"></script>
   </head>
   <body>
     <a class="skip" href="#main">Skip to the text</a>
@@ -22,61 +25,110 @@
     </header>
     <main id="main" class="wide">
       <section class="hero">
-        <h1>Hit the shot, press a key, keep the clip.</h1>
-        <p>
-          openclip is a free app that records your games. While it's on, it holds the last 30 seconds. When something
-          good happens, press <kbd>F8</kbd>, and they're saved on your computer. You never leave the game.
-        </p>
-        <div aria-hidden="true">
-          <div class="film"><i style="--n: 0"></i><i style="--n: 1"></i><i style="--n: 2"></i><i style="--n: 3"></i><i style="--n: 4"></i><i style="--n: 5"></i><i style="--n: 6"></i><i style="--n: 7"></i><i style="--n: 8"></i><i style="--n: 9"></i><i style="--n: 10"></i><i style="--n: 11"></i><i style="--n: 12"></i><i style="--n: 13"></i><i style="--n: 14"></i><i style="--n: 15"></i><i style="--n: 16"></i><i style="--n: 17"></i><i style="--n: 18"></i><i style="--n: 19"></i><i style="--n: 20"></i><i style="--n: 21"></i><i style="--n: 22"></i><i style="--n: 23"></i><i style="--n: 24"></i><i style="--n: 25"></i><i style="--n: 26"></i><i style="--n: 27"></i><i style="--n: 28"></i><i style="--n: 29"></i></div>
-          <div class="ends"><span>-0:30</span><span>now</span></div>
+        <div class="pitch">
+          <h1><span>Hit the shot,</span> <span>press a key,</span> <span>keep the clip.</span></h1>
+          <p>
+            You play, and openclip holds on to the last 30 seconds. When something happens that nobody will believe,
+            press <kbd>F8</kbd>. It's saved, and you never left the game.
+          </p>
+          <a class="button main" id="download" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe">Download for Windows</a>
+          <p class="note" id="phone" hidden>openclip runs on computers, so open this page on yours.</p>
+          <p class="note">Free and open source. No account.</p>
+          <ul class="builds" aria-label="Other downloads">
+            <li hidden><a data-build="windows" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe">Windows</a></li>
+            <li><a data-build="mac-arm" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-apple-silicon.dmg">Mac with M chip</a></li>
+            <li><a data-build="mac-intel" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-intel.dmg">Intel Mac</a></li>
+            <li><a data-build="ubuntu" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb">Ubuntu</a></li>
+            <li><a data-build="appimage" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage">other Linux</a></li>
+          </ul>
         </div>
-        <div class="get">
-          <a class="button" href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-windows-x64-setup.exe">Download for Windows</a>
-          <span>
-            Mac: <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-apple-silicon.dmg">M chip</a> or
-            <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-mac-intel.dmg">Intel</a>
-          </span>
-          <span>
-            Linux: <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux-ubuntu.deb">Ubuntu</a> or
-            <a href="https://github.com/chendagoat/openclip/releases/latest/download/openclip-linux.AppImage">AppImage</a>
-          </span>
-        </div>
+
+        <section class="demo" id="demo" aria-label="Try it: save a clip and trim it">
+          <canvas id="game" width="960" height="540" role="img" aria-label="A small game of shooting clays at dusk. It plays by itself."></canvas>
+          <div class="deck">
+            <button class="button play" id="play" type="button" aria-label="Pause the game">
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path class="go" d="M4 2.5v11l9-5.5z" />
+                <path class="stop" d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z" />
+              </svg>
+            </button>
+            <div class="held" aria-hidden="true">
+              <div class="strip" id="strip"></div>
+              <div class="ends"><span>-0:30</span><span>now</span></div>
+            </div>
+            <div class="track" id="track">
+              <div class="rail"></div>
+              <div class="kept" id="kept"></div>
+              <input id="at" type="range" min="0" max="30" step="0.1" aria-label="Position" />
+              <div class="head" id="head"></div>
+              <input class="handle" id="start" type="range" min="0" max="30" step="0.1" aria-label="Start of the cut" />
+              <div class="grip" id="grip-start" aria-hidden="true"><span></span></div>
+              <input class="handle" id="end" type="range" min="0" max="30" step="0.1" aria-label="End of the cut" />
+              <div class="grip" id="grip-end" aria-hidden="true"><span></span></div>
+            </div>
+          </div>
+          <div class="foot">
+            <p><span class="clock"><b id="clock">0:24.0</b> / 0:30.0</span> <span id="line">Holding the last 30 seconds.</span></p>
+            <div class="live"><button class="button" id="save" type="button">Save clip <kbd>F8</kbd></button></div>
+            <div class="trim">
+              <button class="button quiet" id="back" type="button">Back to the game</button>
+              <button class="button" id="keep" type="button">Save as new clip</button>
+            </div>
+          </div>
+          <p class="unseen" id="said" role="status"></p>
+        </section>
+        <noscript>
+          <style>
+            .demo { display: none; }
+          </style>
+          <img class="shot" src="trim-1280.webp" width="1280" height="800" alt="A clip open in openclip, with two amber handles around the part to keep" />
+        </noscript>
       </section>
 
-      <figure>
-        <img
-          src="library.webp"
-          width="2560"
-          height="1600"
-          alt="The openclip library: clips and sessions grouped by day, with the recorder on the left"
-        />
-        <figcaption class="muted"><small>The app is real, the matches aren't. These are drawn scenes.</small></figcaption>
+      <figure class="rise">
+        <picture>
+          <source type="image/avif" srcset="library-1280.avif 1280w, library.avif 2560w" sizes="(min-width: 1250px) 1200px, 96vw" />
+          <img
+            class="shot"
+            src="library-1280.webp"
+            srcset="library-1280.webp 1280w, library.webp 2560w"
+            sizes="(min-width: 1250px) 1200px, 96vw"
+            width="2560"
+            height="1600"
+            loading="lazy"
+            decoding="async"
+            alt="The openclip library: clips and sessions grouped by day, with the recorder on the left"
+          />
+        </picture>
+        <figcaption class="muted">Your library. The app is real, the matches aren't: these are drawn scenes.</figcaption>
       </figure>
 
-      <section class="part">
-        <h2>What it does</h2>
+      <section class="part rise">
+        <h2>What you get</h2>
         <dl class="things">
           <div>
-            <dt>Saves what just happened</dt>
-            <dd>Clips reach back 15 seconds to 5 minutes. <kbd>F9</kbd> records a whole match.</dd>
+            <dt>The last 30 seconds, any time</dt>
+            <dd>Or anything from 15 seconds to 5 minutes. Want the whole match? <kbd>F9</kbd> starts it, <kbd>F9</kbd> ends it.</dd>
           </div>
           <div>
-            <dt>Catches highlights for you</dt>
-            <dd>In Counter-Strike 2 it can keep every kill, and in Geometry Dash your completed levels and new bests.</dd>
+            <dt>Clips you forgot to save</dt>
+            <dd>
+              In Counter-Strike 2 openclip can keep every kill by itself. In Geometry Dash it catches finished levels and
+              new bests.
+            </dd>
           </div>
           <div>
-            <dt>Trims and shares</dt>
-            <dd>Cut a clip down without losing quality, or make a copy that is small enough for Discord.</dd>
+            <dt>Trimming without the quality loss</dt>
+            <dd>Drag two handles, save, done. And when Discord says the file is too big, openclip makes a copy that fits.</dd>
           </div>
           <div>
-            <dt>Keeps your drive tidy</dt>
-            <dd>Set a storage limit, and the oldest clips make room for new ones once you've said they may. Favorites stay.</dd>
+            <dt>A drive that doesn't fill up</dt>
+            <dd>Set a limit, and say once that old clips may go. Your favorites always stay.</dd>
           </div>
         </dl>
       </section>
 
-      <section class="part" id="cloud">
+      <section class="part rise" id="cloud">
         <h2>A second copy, in storage that is yours</h2>
         <div class="text">
           <p>
@@ -95,7 +147,7 @@
         </div>
       </section>
 
-      <section class="part">
+      <section class="part rise">
         <h2>Good to know first</h2>
         <div class="text">
           <p>
