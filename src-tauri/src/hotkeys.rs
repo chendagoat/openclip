@@ -1,4 +1,5 @@
 use crate::app::{self, Action, AppState};
+use std::sync::atomic::Ordering::SeqCst;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -8,8 +9,38 @@ pub fn is_wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
-/// Listens for the hotkeys in the settings, instead of any earlier ones.
+/// Listens for the hotkeys in the settings, instead of any earlier ones. Not while the window
+/// listens for a new one.
 pub fn register(app: &AppHandle) {
+    on_main_thread(app, |app| {
+        if !app.state::<AppState>().hotkeys_paused.load(SeqCst) {
+            register_now(app);
+            app::changed(app); // the window says which ones another program has
+        }
+    });
+}
+
+/// Lets go of them until [`resume`].
+pub fn pause(app: &AppHandle) {
+    app.state::<AppState>().hotkeys_paused.store(true, SeqCst);
+    on_main_thread(app, unregister);
+}
+
+pub fn resume(app: &AppHandle) {
+    app.state::<AppState>().hotkeys_paused.store(false, SeqCst);
+    register(app);
+}
+
+/// The plugin holds a lock while it waits for the main thread, which needs the same lock when a
+/// hotkey is pressed. From another thread, the two could wait for each other forever.
+fn on_main_thread(app: &AppHandle, f: fn(&AppHandle)) {
+    let handle = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || f(&handle)) {
+        log::warn!("the hotkeys stay as they are: {e}"); // openclip is closing
+    }
+}
+
+fn register_now(app: &AppHandle) {
     unregister(app);
     if is_wayland() {
         return;
@@ -40,7 +71,7 @@ pub fn register(app: &AppHandle) {
     shown.same_hotkeys = same;
 }
 
-pub fn unregister(app: &AppHandle) {
+fn unregister(app: &AppHandle) {
     if let Err(e) = app.global_shortcut().unregister_all() {
         log::warn!("could not release the hotkeys: {e}");
     }

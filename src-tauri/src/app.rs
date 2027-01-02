@@ -15,7 +15,7 @@ use std::{
         atomic::{AtomicBool, Ordering::SeqCst},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, UserAttentionType, WebviewUrl, WebviewWindowBuilder,
@@ -42,6 +42,8 @@ pub struct AppState {
     pub fetching: Mutex<Option<Arc<Cancel>>>,
     /// The window was closed during a copy for Discord, so it goes once that is done.
     pub close_later: AtomicBool,
+    /// The window listens for a new hotkey.
+    pub hotkeys_paused: AtomicBool,
 }
 
 /// Recordings on their way to another folder.
@@ -183,6 +185,7 @@ pub fn run() {
                 moving: Mutex::default(),
                 fetching: Mutex::default(),
                 close_later: AtomicBool::default(),
+                hotkeys_paused: AtomicBool::default(),
             });
             if let Err(e) = tray::create(app.handle()) {
                 log::warn!("no tray icon: {e}");
@@ -234,7 +237,7 @@ pub fn run() {
                     }
                 }
                 // It may have paused the hotkeys to listen for a new one.
-                WindowEvent::Destroyed => hotkeys::register(app),
+                WindowEvent::Destroyed => hotkeys::resume(app),
                 _ => {}
             }
         })
@@ -303,9 +306,16 @@ fn load_engine(app: &AppHandle) {
 /// Starts the recorder again if it ever ends by itself, and says so. Also looks for what would
 /// spoil the next clip, while there is still time to do something about it.
 fn watch_recorder(app: &AppHandle) {
+    let state = app.state::<AppState>();
     loop {
-        std::thread::sleep(Duration::from_secs(5));
-        let state = app.state::<AppState>();
+        // While it rests, it should be back soon after a game opens.
+        let pause = Duration::from_secs(if state.controller.status().waiting { 1 } else { 5 });
+        let before = SystemTime::now();
+        std::thread::sleep(pause);
+        if slept(before.elapsed().unwrap_or_default(), pause) {
+            state.controller.woke_up();
+            changed(app);
+        }
         let Some(found) = state.controller.check_recorder() else {
             let checked = state.controller.check_condition();
             if checked.alarm {
@@ -324,6 +334,11 @@ fn watch_recorder(app: &AppHandle) {
         }
         changed(app);
     }
+}
+
+/// Whether so much more time went by than was meant to that the computer must have been asleep.
+fn slept(passed: Duration, meant: Duration) -> bool {
+    passed > meant + Duration::from_secs(60)
 }
 
 /// What the window has to say by itself about space.
@@ -577,6 +592,14 @@ fn action_from_args(args: &[String]) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_that_the_computer_slept() {
+        let pause = Duration::from_secs(5);
+        assert!(!slept(pause, pause) && !slept(Duration::ZERO, pause));
+        assert!(!slept(Duration::from_secs(20), pause), "only busy");
+        assert!(slept(Duration::from_secs(600), pause));
+    }
 
     #[test]
     fn waits_for_the_game_and_opens_once() {

@@ -23,6 +23,7 @@ use libobs_wrapper::{
 };
 use openclip_core::{
     controller::{Recorder, RecorderResult},
+    names,
     settings::{CaptureMode, Microphone, Settings},
 };
 use std::{
@@ -56,6 +57,8 @@ pub struct ObsRecorder {
     replay: ObsReplayBufferOutputRef,
     session: ObsOutputRef,
     running: Option<Running>,
+    /// The picture that a game should appear in, while nothing is recorded.
+    resting: Option<ObsSourceRef>,
     last_clip: Option<Instant>,
 }
 
@@ -91,6 +94,12 @@ fn encoders(capabilities: &ObsCapabilities) -> Vec<&EncoderTypeInfo> {
     all
 }
 
+/// Whether an encoder gets a bitrate that varies. Apple's is left as it is, and x264 only has its
+/// padding taken away: what it calls VBR goes by quality instead.
+fn varies(encoder: &str) -> bool {
+    ["amf", "nvenc", "qsv"].iter().any(|name| encoder.contains(name))
+}
+
 /// How many pictures x264 works on at once. By itself it takes one and a half for every core, and
 /// keeps several whole pictures in memory for each: almost 1 GB at 1080p with 16 cores, where 4 do
 /// the same work in 380 MB. `None` leaves it to x264, which takes fewer on a small processor.
@@ -111,7 +120,7 @@ impl ObsRecorder {
     pub fn new(config: RecorderConfig) -> Result<Self> {
         std::fs::create_dir_all(&config.plugin_config_dir)?;
         let mut startup = StartupInfo::new()
-            .set_video_info(idle_video())
+            .set_video_info(small_video(1))
             // What sound devices run at, so nothing has to be converted.
             .set_audio_info(ObsAudioInfo::new(
                 ObsSamplesPerSecond::F48000,
@@ -134,7 +143,17 @@ impl ObsRecorder {
         let session =
             context.output(OutputInfo::new("ffmpeg_muxer", "session", Some(data), None))?;
         let screen = Screen::main();
-        Ok(Self { context, config, screen, scene, replay, session, running: None, last_clip: None })
+        Ok(Self {
+            context,
+            config,
+            screen,
+            scene,
+            replay,
+            session,
+            running: None,
+            resting: None,
+            last_clip: None,
+        })
     }
 
     pub fn is_running(&self) -> bool {
@@ -161,18 +180,59 @@ impl ObsRecorder {
         if self.running.is_some() {
             return Ok(());
         }
-        let result = self.start_running();
+        self.resting = None;
+        let result = self.prepare().and_then(|picture| self.start_running(picture));
         if result.is_err() {
-            self.rest();
+            self.let_go();
         }
         result
     }
 
-    fn start_running(&mut self) -> Result<()> {
-        std::fs::create_dir_all(&self.config.recordings_dir)?;
+    /// Has OBS draw the screen or the game, without recording it yet.
+    fn prepare(&mut self) -> Result<ObsSourceRef> {
         self.screen = Screen::main(); // it may have changed since last time
         self.context.reset_video(video_info(&self.config.settings, &self.screen))?;
-        let picture = self.build_scene()?;
+        self.build_scene()
+    }
+
+    /// Stops recording, but still looks for a game, which costs next to nothing: the encoder is what
+    /// keeps a graphics card busy. Asked again, it only follows a change of the screen.
+    pub fn rest(&mut self) -> Result<()> {
+        if let Some(running) = self.running.take() {
+            if running.session.is_some() {
+                self.running = Some(running);
+                return Err(Error::SessionRunning);
+            }
+            if let Err(e) = stop_output(&self.replay) {
+                log::warn!("the recorder did not stop cleanly: {e}");
+            }
+            self.sound_gets_turns(false);
+            self.resting = Some(running.picture);
+            self.context.reset_video(small_video(10))?; // often enough to find a game
+        }
+        // Not once a game is there: it may have a resolution of its own, and is found already.
+        if self.resting.is_some() && !self.sees_picture() && Screen::main() != self.screen {
+            log::info!("the screen has changed");
+            self.screen = Screen::main();
+            self.resting = Some(self.build_scene()?);
+        }
+        Ok(())
+    }
+
+    /// Records again after [`Self::rest`], with the game it has found.
+    pub fn wake(&mut self) -> Result<()> {
+        let Some(picture) = self.resting.take() else { return self.start() };
+        let video = video_info(&self.config.settings, &self.screen);
+        let ready = self.context.reset_video(video).map_err(Error::from);
+        let result = ready.and_then(|()| self.start_running(picture));
+        if result.is_err() {
+            self.let_go();
+        }
+        result
+    }
+
+    fn start_running(&mut self, picture: ObsSourceRef) -> Result<()> {
+        std::fs::create_dir_all(&self.config.recordings_dir)?;
         self.sound_gets_turns(true);
 
         let capabilities = self.context.capabilities()?;
@@ -220,7 +280,9 @@ impl ObsRecorder {
         let mut stopped = Ok(());
         if self.running.take().is_some() {
             stopped = stop_output(&self.replay);
-            self.rest();
+            self.let_go();
+        } else if self.resting.take().is_some() {
+            self.let_go();
         }
         let session = session.transpose()?;
         // The session is safe by now, and that matters more than how the rest went.
@@ -238,11 +300,15 @@ impl ObsRecorder {
             && (running.session.is_none() || self.session.is_active().unwrap_or(false))
     }
 
+    fn picture(&self) -> Option<&ObsSourceRef> {
+        self.running.as_ref().map(|r| &r.picture).or(self.resting.as_ref())
+    }
+
     /// Whether OBS gets a picture from the game or the screen. Only known on Windows, where a game
     /// that can't be captured would otherwise go unnoticed.
     pub fn sees_picture(&self) -> bool {
-        let Some(running) = self.running.as_ref().filter(|_| cfg!(windows)) else { return true };
-        let source = running.picture.__native_handle();
+        let Some(picture) = self.picture().filter(|_| cfg!(windows)) else { return true };
+        let source = picture.__native_handle();
         let width = self.scene.runtime().run_with_obs_result(move || {
             // SAFETY: the handle keeps the source alive.
             unsafe { libobs::obs_source_get_width(source.raw_ptr_unchecked()) }
@@ -312,12 +378,12 @@ impl ObsRecorder {
 
     /// Lets go of the screen and the microphone. OBS can't stop drawing altogether, so it draws
     /// next to nothing until the next start.
-    fn rest(&mut self) {
+    fn let_go(&mut self) {
         self.sound_gets_turns(false);
         if let Err(e) = self.scene.clear() {
             log::warn!("could not let go of the screen: {e}");
         }
-        if let Err(e) = self.context.reset_video(idle_video()) {
+        if let Err(e) = self.context.reset_video(small_video(1)) {
             log::warn!("OBS keeps drawing at full speed: {e}");
         }
     }
@@ -328,7 +394,7 @@ impl ObsRecorder {
         if self.running.is_none() {
             return Err(Error::NotRunning);
         }
-        // Clips are named by the second, and a second one with the same name replaces the first.
+        // OBS names clips by the second, and one with the same name replaces another.
         if let Some(last) = self.last_clip {
             std::thread::sleep(Duration::from_millis(1_050).saturating_sub(last.elapsed()));
         }
@@ -336,8 +402,9 @@ impl ObsRecorder {
         self.last_clip = Some(asked);
         // Long clips take a while on a hard drive, which writes at least 20 MB a second.
         let patience = Duration::from_secs(30 + self.config.settings.clip_bytes() / 20_000_000);
-        let clip = self.replay.save_buffer_with_timeout(patience)?.into();
+        let saved: PathBuf = self.replay.save_buffer_with_timeout(patience)?.into();
         log::info!("OBS took {:.1} s to save", asked.elapsed().as_secs_f32());
+        let clip = names::claim(&saved)?;
         Ok((clip, asked))
     }
 
@@ -346,8 +413,8 @@ impl ObsRecorder {
         if running.session.is_some() {
             return Err(Error::SessionRunning);
         }
-        let name = chrono::Local::now().format("Session %Y-%m-%d %H-%M-%S.mp4").to_string();
-        let path = self.config.recordings_dir.join(name);
+        let now = chrono::Local::now().naive_local();
+        let path = names::for_session(&self.config.recordings_dir, now);
         let mut data = self.context.data()?;
         data.set_string("path", obs_path(&path).build())?;
         // Survives a crash or power cut: the file is playable up to that moment.
@@ -451,17 +518,24 @@ impl ObsRecorder {
     ) -> Result<Arc<ObsVideoEncoder>> {
         let s = &self.config.settings;
         let mut data = encoder.default_settings_mut()?;
-        data.set_string("rate_control", "CBR")?;
-        data.set_int("bitrate", i64::from(s.bitrate_kbps))?;
-        // Trims can only start on a keyframe, so have one every second.
+        // A constant bitrate pads a menu or a quiet corner up to the full size with nothing at all.
+        // Fast games look the same with both.
+        let bitrate = i64::from(s.bitrate_kbps);
+        data.set_string("rate_control", if varies(encoder.id()) { "VBR" } else { "CBR" })?;
+        data.set_int("bitrate", bitrate)?;
+        data.set_int("max_bitrate", bitrate * 3 / 2)?; // NVIDIA and Intel; AMD has the same by itself
+                                                       // Trims can only start on a keyframe, so have one every second.
         data.set_int("keyint_sec", 1)?;
         if encoder.id() == "obs_x264" {
             // Looks the same as OBS's usual "veryfast" at these bitrates, for about half the work.
             data.set_string("preset", if has_few_cores() { "ultrafast" } else { "superfast" })?;
             let size = output_size((self.screen.width, self.screen.height), s.output_height);
+            // The same pictures as ever, without the padding.
+            let mut options = "filler=0".to_owned();
             if let Some(threads) = x264_threads(size, s.fps, cores()) {
-                data.set_string("x264opts", format!("threads={threads}"))?;
+                options += &format!(" threads={threads}");
             }
+            data.set_string("x264opts", options)?;
         } else if encoder.id().contains("nvenc") {
             // These polish low bitrates by using the parts of the graphics card that games need.
             data.set_string("multipass", "disabled")?;
@@ -504,7 +578,8 @@ impl ObsRecorder {
         // Room to spare, so time and not size decides how long clips are.
         data.set_int("max_size_mb", megabytes * 2 + 64)?;
         data.set_string("directory", obs_path(&self.config.recordings_dir).build())?;
-        data.set_string("format", "Clip %CCYY-%MM-%DD %hh-%mm-%ss")?;
+        let format = format!("Clip %CCYY-%MM-%DD %hh-%mm-%ss{}", names::SAVING);
+        data.set_string("format", format)?;
         data.set_string("extension", "mp4")?;
         // No faststart: it reads the file back while OBS is still writing it, which garbles clips.
         data.set_string("muxer_settings", "")?;
@@ -584,10 +659,10 @@ fn obs_path(path: &Path) -> ObsPath {
     ObsPath::new(&path.to_string_lossy())
 }
 
-/// The least that OBS will draw, for while the recorder is off.
-fn idle_video() -> ObsVideoInfo {
+/// The least that OBS will draw, for while the recorder is off or rests.
+fn small_video(fps: u32) -> ObsVideoInfo {
     ObsVideoInfoBuilder::new()
-        .fps_num(1)
+        .fps_num(fps)
         .base_width(64)
         .base_height(64)
         .output_width(64)
@@ -708,6 +783,12 @@ impl Recorder for ObsRecorder {
     }
     fn start(&mut self) -> RecorderResult<()> {
         Ok(ObsRecorder::start(self)?)
+    }
+    fn rest(&mut self) -> RecorderResult<()> {
+        Ok(ObsRecorder::rest(self)?)
+    }
+    fn wake(&mut self) -> RecorderResult<()> {
+        Ok(ObsRecorder::wake(self)?)
     }
     fn stop(&mut self) -> RecorderResult<Option<PathBuf>> {
         Ok(ObsRecorder::stop(self)?)

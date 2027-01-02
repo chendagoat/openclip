@@ -32,6 +32,8 @@ const LARGEST: u64 = 1_000_000_000;
 /// Long enough after opening to stay out of the way of whatever is starting.
 const FIRST: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+/// After a check that failed. A laptop may only just be looking for its network.
+const AGAIN: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Update {
@@ -100,12 +102,14 @@ pub fn watch(app: AppHandle) {
         drop(updating);
         loop {
             app.state::<AppState>().controller.drop_old_copies();
+            let mut wait = EVERY;
             if app.state::<AppState>().controller.settings().check_updates {
                 if let Err(e) = check(&app) {
                     log::info!("could not check for updates: {e}"); // offline, most likely
+                    wait = AGAIN;
                 }
             }
-            std::thread::sleep(EVERY);
+            std::thread::sleep(wait);
         }
     });
 }

@@ -13,7 +13,7 @@ use crate::{
     highlights::{Moment, Play, Plays},
     library::{self, Kind, Library, Recording},
     media::{Ffmpeg, Levels, Sound},
-    moving,
+    moving, names,
     settings::{self, CaptureMode, Microphone, Settings},
     shrink::Cancel,
     Error, Result,
@@ -36,6 +36,15 @@ pub trait Recorder: Send {
     /// Used from the next start on.
     fn configure(&mut self, settings: &Settings, recordings_dir: &Path);
     fn start(&mut self) -> RecorderResult<()>;
+    /// Stops recording, but goes on looking for a game. Asked again, it makes sure that it is ready
+    /// for the screen as it is now.
+    fn rest(&mut self) -> RecorderResult<()> {
+        Ok(())
+    }
+    /// Records again after [`Self::rest`].
+    fn wake(&mut self) -> RecorderResult<()> {
+        Ok(())
+    }
     /// Returns the session's file if stopping ended one.
     fn stop(&mut self) -> RecorderResult<Option<PathBuf>>;
     /// Returns the file, and the moment at which it ends.
@@ -79,6 +88,8 @@ pub struct Status {
     /// False until the engine has loaded.
     pub ready: bool,
     pub buffering: bool,
+    /// It is on, but rests until there is a game to record.
+    pub waiting: bool,
     pub session: bool,
     /// When each began, in milliseconds since 1970, so the window can show how long ago that was.
     pub buffering_since_ms: Option<u64>,
@@ -121,6 +132,8 @@ pub struct Checked {
 struct Watch {
     looks: u32,
     unseen: u32,
+    /// Since when the picture is black.
+    blind_since: Option<Instant>,
     /// Looks in a row with too many missed frames, and since the last of those.
     late: u32,
     on_time: u32,
@@ -310,6 +323,7 @@ impl Controller {
                 let _ = fs::remove_file(moving::unfinished(&dir.join(name)));
             }
         }
+        names::claim_left(&dir);
         Ok(this)
     }
 
@@ -338,8 +352,8 @@ impl Controller {
 
     pub fn start(&self) -> Result<()> {
         self.with_recorder(|r| {
+            self.launch(r)?; // if this fails, openclip goes on trying as before
             *lock(&self.retry) = Retry::default();
-            self.launch(r)?;
             lock(&self.game).owns_recorder = false; // the player wants it on, game or not
             Ok(())
         })?;
@@ -520,6 +534,7 @@ impl Controller {
         let may_start = told
             && status.ready
             && !status.buffering
+            && !status.retrying // for whoever turned it on
             && !game.owns_recorder
             && !game.leave_off
             && (!asks_for_screen || settings.wayland_token.is_some());
@@ -544,7 +559,7 @@ impl Controller {
             if let Err(e) = self.halt(r) {
                 log::warn!("while restarting the recorder: {e}");
             }
-            self.launch(r).inspect_err(|e| lock(&self.status).problem = Some(e.to_string()))
+            self.launch(r).inspect_err(|e| self.try_later(e.to_string()))
         });
         self.finish(uncut);
         match result {
@@ -650,6 +665,9 @@ impl Controller {
         }
         let Some(mut recorder) = self.idle_recorder() else { return Checked::default() };
         let Some(r) = recorder.as_mut() else { return Checked::default() };
+        if self.status().waiting {
+            return self.look_for_game(r);
+        }
         let settings = lock(&self.recording_with).clone();
         let Status { condition: before, session: before_session, .. } = self.status();
         let mut now = before.clone();
@@ -666,6 +684,13 @@ impl Controller {
         // A game takes a while to show its first picture.
         watch.unseen = if now.blind && expected { watch.unseen + 1 } else { 0 };
         now.misses_game = watch.unseen >= 4;
+
+        watch.blind_since = now.blind.then(|| watch.blind_since.unwrap_or_else(Instant::now));
+        let black = watch.blind_since.is_some_and(|since| since.elapsed() >= self.buffer());
+        // By then it remembers nothing but black, so nothing is lost.
+        if black && !expected && !before_session && self.rest(r) {
+            return Checked { changed: true, alarm: false };
+        }
 
         // One hitch is nothing. Loading a map can cause it.
         if r.missed_frames() > 0.05 {
@@ -707,16 +732,102 @@ impl Controller {
         Checked { changed, alarm }
     }
 
-    /// On the drive that recordings go to. `None` if the system doesn't say.
+    /// Stops recording until there is a game. A graphics card works as hard on a black picture as on
+    /// any other.
+    fn rest(&self, r: &mut Box<dyn Recorder>) -> bool {
+        if let Err(e) = r.rest() {
+            log::warn!("the recorder goes on without a game: {e}");
+            return false;
+        }
+        log::info!("no game is open, so the recorder rests");
+        self.forget_plays();
+        let mut status = lock(&self.status);
+        status.waiting = true;
+        status.condition = Condition { blind: true, ..Default::default() };
+        true
+    }
+
+    /// Records again once there is a game.
+    fn look_for_game(&self, r: &mut Box<dyn Recorder>) -> Checked {
+        if r.sees_picture() || lock(&self.open_game).is_some() {
+            let woke = self.wake(r);
+            if let Err(e) = &woke {
+                log::warn!("the recorder did not start for the game: {e}");
+            }
+            return Checked { changed: true, alarm: woke.is_err() };
+        }
+        // The screen may be another one by the time a game opens.
+        let look = {
+            let mut watch = lock(&self.watch);
+            watch.looks = watch.looks.wrapping_add(1);
+            watch.looks % 30 == 0
+        };
+        if look {
+            if let Err(e) = r.rest() {
+                log::warn!("while waiting for a game: {e}");
+            }
+        }
+        Checked::default()
+    }
+
+    fn wake(&self, r: &mut Box<dyn Recorder>) -> Result<()> {
+        if !self.status().waiting {
+            return Ok(());
+        }
+        if let Err(e) = r.wake() {
+            let _ = self.halt(r);
+            self.try_later(e.to_string());
+            return Err(Error::Recorder(e));
+        }
+        log::info!("the recorder goes on");
+        *lock(&self.watch) = Watch::default();
+        *lock(&self.recording_since) = Some(Instant::now());
+        let mut status = lock(&self.status);
+        status.waiting = false;
+        status.condition = Condition::default();
+        status.buffering_since_ms = Some(now_ms());
+        status.encoder = r.encoder();
+        Ok(())
+    }
+
+    /// Where the recorder writes to now. After another folder was chosen during a session, that is
+    /// still the old one.
+    fn recording_dir(&self) -> PathBuf {
+        if !self.status().buffering {
+            return self.recordings_dir();
+        }
+        let chosen = lock(&self.recording_with).recordings_dir.clone();
+        chosen.unwrap_or_else(|| self.default_recordings_dir.clone())
+    }
+
+    /// On the drive that is recorded to. `None` if the system doesn't say.
     fn free_space(&self) -> Option<u64> {
-        let dir = self.recordings_dir();
-        dir.ancestors().find(|d| d.exists()).and_then(|d| fs4::available_space(d).ok())
+        space_on(&self.recording_dir())
+    }
+
+    /// Starts over after the computer has slept. OBS would first make up for every picture it
+    /// missed, and clips would have to wait for that. What came before it is hours old.
+    pub fn woke_up(&self) {
+        let result = self.with_recorder(|r| {
+            let status = self.status();
+            if !status.buffering || status.session {
+                return Ok(());
+            }
+            log::info!("the computer was asleep, so the recorder starts over");
+            if let Err(e) = self.halt(r) {
+                log::warn!("while restarting the recorder: {e}");
+            }
+            self.launch(r).inspect_err(|e| self.try_later(e.to_string()))
+        });
+        if let Err(e) = result {
+            log::warn!("the recorder did not start after sleep: {e}");
+        }
     }
 
     /// Looks at the drive, with the recorder on or off, and returns whether there is something new to
     /// show. To be called every few seconds.
     pub fn check_drive(&self) -> bool {
-        self.look_at_drive(self.free_space())
+        self.look_at_drive(space_on(&self.recordings_dir()))
     }
 
     fn look_at_drive(&self, free: Option<u64>) -> bool {
@@ -779,6 +890,9 @@ impl Controller {
     pub fn save_clip(&self) -> Result<Recording> {
         let (path, game) = self.with_recorder(|r| {
             self.remember_wayland_token(r.as_ref());
+            if self.status().waiting {
+                return Err(Error::NoGame);
+            }
             if self.status().buffering {
                 self.check_space()?;
                 lock(&self.status).condition.blind = !r.sees_picture();
@@ -803,7 +917,8 @@ impl Controller {
     /// Notes down moments, to be saved a little later together with what comes after them. They are
     /// lost if they weren't recorded.
     pub fn add_moments(&self, mut moments: Vec<Moment>) {
-        if self.status().buffering && self.has_ffmpeg() {
+        let status = self.status();
+        if status.buffering && !status.waiting && self.has_ffmpeg() {
             // Reports wait while the recorder starts, so a moment can be older than the recording.
             let since = *lock(&self.recording_since);
             moments.retain(|m| since.is_some_and(|since| m.at >= since));
@@ -1148,6 +1263,7 @@ impl Controller {
         }
         let ended = self.with_recorder(|r| {
             let running = self.status().session;
+            self.wake(r)?;
             if !running {
                 *lock(&self.session_game) = self.game_in(r.as_ref());
             }
@@ -1310,8 +1426,14 @@ impl Controller {
                 progress((done as f64 / total as f64).min(1.0));
             };
             let noted = |to: &Path| lock(&self.library).relocate(r.id, to);
+            let copied = self.clip_before_move(r);
             match moving::move_file(&r.path, folder, cancel, report, noted) {
-                Ok(_) => result.moved += 1,
+                Ok(to) => {
+                    result.moved += 1;
+                    if let Some(id) = copied {
+                        self.clip_was_moved(&id, &to);
+                    }
+                }
                 Err(Error::Cancelled) => {
                     result.cancelled = true;
                     result.stayed += list.len() - n;
@@ -1545,8 +1667,10 @@ impl Controller {
     /// player is asked before anything is deleted.
     fn find_old_recordings(&self) {
         let files = self.unlisted();
+        let known = |p: &PathBuf| lock(&self.library).lists(p) || self.is_being_written(p);
+        let (known, files): (Vec<_>, Vec<_>) = files.into_iter().partition(known);
         if files.is_empty() {
-            return;
+            return self.adopt(known); // only their length is missing
         }
         // Nobody can confirm that while some are still missing.
         let _search = self.search();
@@ -1557,6 +1681,17 @@ impl Controller {
             log::warn!("could not note down that the limits may be wrong: {e}");
         }
         self.adopt(files);
+    }
+
+    /// Whether this is the session that still runs. It is listed once it ends.
+    fn is_being_written(&self, path: &Path) -> bool {
+        let Some(since) = self.status().session_since_ms else { return false };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let changed = fs::metadata(path).and_then(|m| m.modified()).ok();
+        let changed = changed.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        // Some drives round that to two seconds.
+        name.starts_with("Session ")
+            && changed.is_some_and(|t| t.as_millis() + 2_000 >= u128::from(since))
     }
 
     /// The files in the folder that should be in the library. While something is being recorded,
@@ -1655,6 +1790,10 @@ impl Controller {
             }
         }
     }
+}
+
+fn space_on(dir: &Path) -> Option<u64> {
+    dir.ancestors().find(|d| d.exists()).and_then(|d| fs4::available_space(d).ok())
 }
 
 fn deletes(list: &[Recording], limit_gb: u32, highlights: bool) -> Deletes {
@@ -1789,6 +1928,7 @@ mod tests {
         broken: Arc<AtomicBool>,
         refuses: Arc<AtomicBool>,
         blind: Arc<AtomicBool>,
+        rests: Arc<AtomicBool>,
         late: Arc<AtomicBool>,
         encoder: Option<String>,
         likely: Option<String>,
@@ -1822,8 +1962,17 @@ mod tests {
             self.began.fetch_add(1, SeqCst);
             Ok(())
         }
+        fn rest(&mut self) -> RecorderResult<()> {
+            self.rests.store(true, SeqCst);
+            Ok(())
+        }
+        fn wake(&mut self) -> RecorderResult<()> {
+            self.rests.store(false, SeqCst);
+            self.start()
+        }
         fn stop(&mut self) -> RecorderResult<Option<PathBuf>> {
             self.running = false;
+            self.rests.store(false, SeqCst);
             Ok(std::mem::take(&mut self.session).then(|| self.write("Session")))
         }
         fn save_clip(&mut self) -> RecorderResult<(PathBuf, Instant)> {
@@ -1872,6 +2021,34 @@ mod tests {
         fn microphones(&self) -> RecorderResult<Vec<Microphone>> {
             Ok(Vec::new())
         }
+    }
+
+    /// What a test can do to the recorder while the controller has it.
+    struct Switches {
+        broken: Arc<AtomicBool>,
+        refuses: Arc<AtomicBool>,
+        blind: Arc<AtomicBool>,
+        rests: Arc<AtomicBool>,
+    }
+
+    /// The next try, if there is one, doesn't wait any longer.
+    fn due_now(c: &Controller) {
+        let mut retry = lock(&c.retry);
+        retry.at = retry.at.map(|_| Instant::now());
+    }
+
+    fn switchable() -> (TempDir, Controller, Switches) {
+        let dir = tempfile::tempdir().unwrap();
+        let c = open(&dir.path().join("data"), &dir.path().join("videos")).unwrap();
+        let fake = Fake::default();
+        let switches = Switches {
+            broken: fake.broken.clone(),
+            refuses: fake.refuses.clone(),
+            blind: fake.blind.clone(),
+            rests: fake.rests.clone(),
+        };
+        c.set_recorder(Box::new(fake));
+        (dir, c, switches)
     }
 
     fn controller() -> (TempDir, Controller, Arc<Mutex<Vec<Settings>>>) {
@@ -2271,6 +2448,15 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_one_cs2_rule_leaves_the_others() {
+        let (_dir, c, _) = controller();
+        c.change_settings(changes(r#"{"cs2":{"kills":3}}"#)).unwrap();
+        c.change_settings(changes(r#"{"cs2":{"before":15}}"#)).unwrap();
+        let rules = c.settings().cs2;
+        assert_eq!((rules.kills, rules.before), (3, 15));
+    }
+
+    #[test]
     fn quick_changes_do_not_undo_each_other() {
         let (_dir, c, starts) = controller();
         c.start().unwrap();
@@ -2373,6 +2559,186 @@ mod tests {
         wait();
         *lock(&c.retry) = Retry::default();
         assert!(c.check_recorder().is_none() && !c.status().retrying);
+    }
+
+    #[test]
+    fn a_start_by_hand_that_fails_does_not_end_the_tries() {
+        let (_dir, c, fake) = switchable();
+        c.start().unwrap();
+        fake.refuses.store(true, SeqCst);
+        fake.broken.store(true, SeqCst);
+        assert!(!c.check_recorder().unwrap().running);
+        assert!(c.start().is_err() && c.status().retrying);
+        fake.refuses.store(false, SeqCst);
+        fake.broken.store(false, SeqCst);
+        due_now(&c);
+        assert!(c.check_recorder().is_some_and(|found| found.running));
+    }
+
+    #[test]
+    fn a_game_does_not_take_over_a_recorder_that_is_being_tried_again() {
+        let (_dir, c, fake) = switchable();
+        c.set_highlights(Game::Cs2, true).unwrap();
+        c.set_cs2_told().unwrap();
+        c.start().unwrap();
+        fake.refuses.store(true, SeqCst);
+        fake.broken.store(true, SeqCst);
+        assert!(!c.check_recorder().unwrap().running);
+        fake.refuses.store(false, SeqCst);
+        fake.broken.store(false, SeqCst);
+        c.follow_game(Some(Game::Cs2), false).unwrap();
+        lock(&c.retry).at = Some(Instant::now());
+        c.check_recorder();
+        c.follow_game(None, false).unwrap();
+        assert!(c.status().buffering, "the player turned it on, so it stays on");
+    }
+
+    #[test]
+    fn new_settings_that_fail_to_start_are_tried_again() {
+        let (_dir, c, fake) = switchable();
+        c.start().unwrap();
+        fake.refuses.store(true, SeqCst);
+        assert!(c.update_settings(Settings { fps: 30, ..c.settings() }).is_err());
+        assert!(c.status().retrying && c.status().problem.is_some());
+        fake.refuses.store(false, SeqCst);
+        due_now(&c);
+        assert!(c.check_recorder().is_some_and(|found| found.running));
+    }
+
+    #[test]
+    fn choosing_another_folder_and_back_is_no_lost_library() {
+        let (dir, c, _) = controller();
+        c.start().unwrap();
+        // Without a length, as when ffmpeg is missing.
+        let clip = c.save_clip().unwrap();
+        assert_eq!(clip.duration_ms, 0);
+        c.toggle_session().unwrap();
+        let running = c.recordings_dir().join("Session 2026-01-01 00-00-59.mp4");
+        fs::write(&running, "so far").unwrap();
+        let (before, other) = (c.settings(), Some(dir.path().join("other")));
+        c.update_settings(Settings { recordings_dir: other, ..c.settings() }).unwrap();
+        c.update_settings(before).unwrap();
+        assert!(!c.library_damaged() && !c.settings().limits_lost);
+    }
+
+    #[test]
+    fn space_is_looked_at_where_the_session_is_written() {
+        let (dir, c, _) = controller();
+        c.toggle_session().unwrap();
+        let (first, other) = (c.recordings_dir(), dir.path().join("other"));
+        let new = Settings { recordings_dir: Some(other.clone()), ..c.settings() };
+        c.update_settings(new).unwrap();
+        assert_eq!(c.recording_dir(), first);
+        c.toggle_session().unwrap();
+        assert_eq!(c.recording_dir(), other);
+    }
+
+    #[test]
+    fn rests_while_there_is_no_game() {
+        let (_dir, c, fake) = switchable();
+        c.start().unwrap();
+        fake.blind.store(true, SeqCst);
+        c.check_condition();
+        assert!(!c.status().waiting, "the last game can still be saved");
+        let a_clip_later = || {
+            let mut watch = lock(&c.watch);
+            watch.blind_since = watch.blind_since.map(|t| t - Duration::from_secs(600));
+        };
+        a_clip_later();
+        assert!(c.check_condition().changed);
+        assert!(c.status().waiting && c.status().buffering && fake.rests.load(SeqCst));
+        assert!(c.check_recorder().is_none(), "nothing is wrong");
+        assert!(matches!(c.save_clip(), Err(Error::NoGame)));
+        c.check_condition();
+        assert!(c.status().waiting);
+
+        // A game appears.
+        fake.blind.store(false, SeqCst);
+        assert!(c.check_condition().changed);
+        assert!(!c.status().waiting && !fake.rests.load(SeqCst));
+        c.save_clip().unwrap();
+
+        // One that openclip hears from, before its first picture.
+        fake.blind.store(true, SeqCst);
+        c.check_condition();
+        a_clip_later();
+        c.check_condition();
+        assert!(c.status().waiting);
+        c.set_highlights(Game::Cs2, true).unwrap();
+        c.follow_game(Some(Game::Cs2), false).unwrap();
+        c.check_condition();
+        assert!(!c.status().waiting);
+        a_clip_later();
+        c.check_condition();
+        assert!(!c.status().waiting, "not during a game");
+        c.follow_game(None, false).unwrap();
+
+        // A session is the player's own choice.
+        c.check_condition();
+        a_clip_later();
+        c.check_condition();
+        assert!(c.status().waiting);
+        c.toggle_session().unwrap();
+        assert!(c.status().session && !c.status().waiting && !fake.rests.load(SeqCst));
+        c.check_condition();
+        a_clip_later();
+        c.check_condition();
+        assert!(!c.status().waiting);
+        c.stop().unwrap();
+        assert!(!c.status().waiting);
+    }
+
+    #[test]
+    fn a_recorder_that_wont_wake_is_tried_again() {
+        let (_dir, c, fake) = switchable();
+        c.start().unwrap();
+        fake.blind.store(true, SeqCst);
+        c.check_condition();
+        lock(&c.watch).blind_since = Some(Instant::now() - Duration::from_secs(600));
+        c.check_condition();
+        fake.refuses.store(true, SeqCst);
+        fake.blind.store(false, SeqCst);
+        c.check_condition();
+        assert!(c.status().retrying && !c.status().buffering);
+    }
+
+    #[test]
+    fn the_whole_screen_never_rests() {
+        let (_dir, c, fake) = switchable();
+        c.update_settings(Settings { capture: CaptureMode::Screen, ..c.settings() }).unwrap();
+        c.start().unwrap();
+        fake.blind.store(true, SeqCst);
+        c.check_condition();
+        lock(&c.watch).blind_since = Some(Instant::now() - Duration::from_secs(600));
+        c.check_condition();
+        assert!(!c.status().waiting);
+    }
+
+    #[test]
+    fn starts_over_after_sleep_but_not_during_a_session() {
+        let (_dir, c, starts) = controller();
+        c.woke_up();
+        assert_eq!(starts.lock().unwrap().len(), 0, "it was off");
+        c.start().unwrap();
+        c.woke_up();
+        assert!(c.status().buffering && starts.lock().unwrap().len() == 2);
+        c.toggle_session().unwrap();
+        c.woke_up();
+        assert!(c.status().session && starts.lock().unwrap().len() == 2);
+    }
+
+    #[test]
+    fn a_clip_that_was_never_named_turns_up() {
+        let (dir, c, _) = controller();
+        let videos = c.recordings_dir();
+        drop(c);
+        fs::create_dir_all(&videos).unwrap();
+        fs::write(videos.join("Clip 2026-12-31 19-07-00.mp4"), "an older one").unwrap();
+        fs::write(videos.join("Clip 2026-12-31 19-07-00 saving.part.mp4"), "cut off").unwrap();
+        let _c = open(&dir.path().join("data"), &videos).unwrap();
+        let read = |name: &str| fs::read_to_string(videos.join(name)).unwrap();
+        assert_eq!(read("Clip 2026-12-31 19-07-00.mp4"), "an older one");
+        assert_eq!(read("Clip 2026-12-31 19-07-01.mp4"), "cut off");
     }
 
     #[test]

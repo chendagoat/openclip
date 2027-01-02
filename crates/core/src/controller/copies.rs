@@ -397,8 +397,29 @@ impl Controller {
     }
 
     fn match_clip(&self, r: &Recording) -> Match {
-        let clips = lock(&self.copies.record).clips().to_vec();
-        self.match_among(&clips.iter().filter(|c| c.size == r.size_bytes).collect::<Vec<_>>(), r)
+        let record = lock(&self.copies.record);
+        let as_large = record.clips().iter().filter(|c| c.size == r.size_bytes);
+        let as_large: Vec<Clip> = as_large.cloned().collect();
+        drop(record);
+        self.match_among(&as_large.iter().collect::<Vec<_>>(), r)
+    }
+
+    /// The clip of the record that a recording surely is, before the recording is moved.
+    pub(super) fn clip_before_move(&self, r: &Recording) -> Option<String> {
+        match self.match_clip(r) {
+            Match::Sure(clip) => Some(clip.id),
+            _ => None,
+        }
+    }
+
+    /// Keeps the two together. The name can be another one now, and some drives round the time.
+    pub(super) fn clip_was_moved(&self, id: &str, to: &Path) {
+        let Some(seen) = see(to) else { return };
+        let noted =
+            lock(&self.copies.record).change(id, |c| (c.path, c.size, c.modified_ms) = seen);
+        if let Err(e) = noted {
+            log::warn!("could not note down where a clip with a copy went: {e}");
+        }
     }
 
     fn match_among(&self, as_large: &[&Clip], r: &Recording) -> Match {
@@ -617,6 +638,10 @@ impl Controller {
     /// While `hold` says so, it stands still. `progress` gets how far the one clip is, from 0 to 1.
     pub fn work_on_copies(&self, hold: &dyn Fn() -> bool, progress: &dyn Fn(f64)) -> bool {
         let Ok(_turn) = self.copies.turn.try_lock() else { return false };
+        // Before asking whether to hold, which takes longer. Most players have none.
+        if lock(&self.copies.record).extension().is_none() {
+            return false;
+        }
         if self.copies.paused.load(SeqCst) || hold() {
             return false;
         }

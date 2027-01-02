@@ -66,6 +66,9 @@ fn records_only_the_game() {
     sleep(Duration::from_secs(2));
     assert!(!rec.sees_picture(), "something else is fullscreen");
     assert_eq!(rec.game(), None);
+    rec.rest().unwrap();
+    assert!(rec.is_healthy() && !rec.sees_picture() && rec.encoder().is_none());
+    assert!(rec.save_clip().is_err(), "nothing is recorded");
 
     let sine = |tone: u32| format!("sine=f={tone}:r=48000");
     let _music = play(&["-nodisp", "-f", "lavfi", "-i", &sine(OTHER_TONE)]);
@@ -77,7 +80,11 @@ fn records_only_the_game() {
     }
     println!("seen after {:?}", since.elapsed());
     assert!(rec.sees_picture(), "the game was never seen");
-    sleep(Duration::from_secs(5));
+    let since = Instant::now();
+    rec.wake().unwrap();
+    println!("awake after {:?}", since.elapsed());
+    assert!(rec.sees_picture() && rec.encoder().is_some());
+    sleep(Duration::from_secs(6));
     println!("missed frames: {}", rec.missed_frames());
     // Its title is too long to be a name.
     assert_eq!(rec.game().as_deref(), Some("ffplay"));

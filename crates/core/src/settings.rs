@@ -195,7 +195,15 @@ impl Settings {
     pub fn with(&self, changes: serde_json::Map<String, serde_json::Value>) -> Result<Self> {
         let mut all = serde_json::to_value(self)?;
         if let Some(all) = all.as_object_mut() {
-            all.extend(changes);
+            for (name, new) in changes {
+                match (all.get_mut(&name).and_then(|v| v.as_object_mut()), new) {
+                    // So that two quick changes to different rules both count.
+                    (Some(rules), serde_json::Value::Object(new)) if name == "cs2" => {
+                        rules.extend(new)
+                    }
+                    (_, new) => drop(all.insert(name, new)),
+                }
+            }
         }
         Ok(serde_json::from_value(all)?)
     }

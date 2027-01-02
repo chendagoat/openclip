@@ -642,3 +642,21 @@ fn another_folder_starts_without_marks() {
     pc.c.turn_on_folder(other.path()).unwrap();
     assert_eq!(pc.mark(&r), None);
 }
+
+#[test]
+fn a_clip_that_waits_is_still_copied_after_a_move() {
+    let pc = Pc::new();
+    let cloud = tempfile::tempdir().unwrap();
+    pc.c.turn_on_folder(cloud.path()).unwrap();
+    let r = pc.add(NAME, "an ace");
+    pc.c.back_up(&[r.id]).unwrap();
+    // Something there has the name already, so it gets another one.
+    let new = pc.dir.path().join("new");
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join(NAME), "another video").unwrap();
+    pc.c.move_recordings(&new, &Cancel::default(), |_| ()).unwrap();
+    let moved = pc.c.recording(r.id).unwrap();
+    assert_ne!(moved.path.file_name(), r.path.file_name());
+    pc.work();
+    assert_eq!(pc.mark(&moved), Some(Mark::Copied));
+}

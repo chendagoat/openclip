@@ -207,7 +207,7 @@ fn facts(status: &Status, s: &Settings, recordings: &[Recording], damaged: bool)
     let c = &status.condition;
     format!(
         "openclip {} on {} {}\n\
-         recorder: loaded {}, on {}, session {}, ended by itself {}, encoder {}\n\
+         recorder: loaded {}, on {}, waits for a game {}, session {}, ended by itself {}, encoder {}\n\
          now: nothing to record {}, misses the game {}, too slow {}, microphone missing {}, little space {}\n\
          picture: {:?}, height {:?}, {} fps, {} kbps, {} seconds\n\
          sound: game {}, only the game {}, microphone {}\n\
@@ -218,6 +218,7 @@ fn facts(status: &Status, s: &Settings, recordings: &[Recording], damaged: bool)
         std::env::consts::ARCH,
         status.ready,
         status.buffering,
+        status.waiting,
         status.session,
         status.problem.is_some(),
         status.encoder.as_deref().unwrap_or("none"),

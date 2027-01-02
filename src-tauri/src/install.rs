@@ -125,7 +125,13 @@ impl Ready {
                 if recording {
                     setup.args(["/ARGS", RECORDING]);
                 }
-                setup.spawn().map(drop).map_err(|e| format!("the installer didn't start: {e}"))
+                setup.spawn().map(drop).map_err(|e| {
+                    // As when a virus scanner has taken it away. Better the old openclip than none.
+                    let old =
+                        std::env::current_exe().and_then(|o| Command::new(o).args(args).spawn());
+                    let old = old.err().map(|e| format!(", nor did openclip: {e}"));
+                    format!("the installer didn't start: {e}{}", old.unwrap_or_default())
+                })
             }
             Self::Swap { new, old } => {
                 // Opens the old one if that's what is still there.

@@ -164,11 +164,15 @@ pub fn change_settings(
     changes: serde_json::Map<String, serde_json::Value>,
 ) -> Reply<()> {
     let state = app.state::<AppState>();
+    // The window heard the new one, and is done listening.
+    let chose_hotkey = ["clip_hotkey", "session_hotkey"].iter().any(|&k| changes.contains_key(k));
     let result = state.controller.change_settings(changes);
     if result.is_ok() && state.controller.status().buffering {
         state.problems.lock().unwrap().engine = None;
     }
-    hotkeys::register(&app);
+    if chose_hotkey {
+        hotkeys::resume(&app);
+    }
     app::changed(&app);
     result.map_err(|e| e.to_string())
 }
@@ -553,12 +557,12 @@ pub fn copy_report(state: State<AppState>) -> Reply<()> {
 /// While the window listens for a new hotkey, the current ones must not fire.
 #[tauri::command(async)]
 pub fn pause_hotkeys(app: AppHandle) {
-    hotkeys::unregister(&app);
+    hotkeys::pause(&app);
 }
 
 #[tauri::command(async)]
 pub fn resume_hotkeys(app: AppHandle) {
-    hotkeys::register(&app);
+    hotkeys::resume(&app);
 }
 
 fn edit<T>(app: &AppHandle, f: impl FnOnce(&AppState) -> openclip_core::Result<T>) -> Reply<T> {

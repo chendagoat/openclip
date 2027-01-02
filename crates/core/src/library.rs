@@ -153,17 +153,19 @@ impl Library {
     /// their entry, so titles and favorites come back with them.
     pub fn list(&self) -> Vec<Recording> {
         // Reading a folder once is much faster than asking for every file in it.
-        let mut folders: HashMap<&Path, HashSet<OsString>> = HashMap::new();
+        let mut folders: HashMap<&Path, Option<HashSet<OsString>>> = HashMap::new();
         let mut list = Vec::new();
         for r in &self.index.recordings {
             let (Some(folder), Some(name)) = (r.path.parent(), r.path.file_name()) else {
                 continue;
             };
             let files = folders.entry(folder).or_insert_with(|| {
-                let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+                let entries = fs::read_dir(folder).ok()?.flatten();
                 let files = entries.filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
-                files.map(|e| e.file_name()).collect()
+                Some(files.map(|e| e.file_name()).collect())
             });
+            // A network drive that is off takes long to say so, and would for every file.
+            let Some(files) = files else { continue };
             if files.contains(name) || r.path.is_file() {
                 list.push(r.clone());
             }
@@ -183,7 +185,7 @@ impl Library {
         title: &str,
         duration_ms: u64,
     ) -> Result<Recording> {
-        self.insert(path, kind, title, duration_ms, false)
+        self.insert(path, kind, title, duration_ms, false, Utc::now())
     }
 
     /// Lists a highlight. One that is `undecided` waits for the player's answer.
@@ -194,7 +196,7 @@ impl Library {
         duration_ms: u64,
         undecided: bool,
     ) -> Result<Recording> {
-        self.insert(path, Kind::Clip, title, duration_ms, undecided)
+        self.insert(path, Kind::Clip, title, duration_ms, undecided, Utc::now())
     }
 
     fn insert(
@@ -204,6 +206,7 @@ impl Library {
         title: &str,
         duration_ms: u64,
         undecided: bool,
+        created_at: DateTime<Utc>,
     ) -> Result<Recording> {
         // A file has one entry, also if it was found in its folder just before this.
         self.index.recordings.retain(|r| r.path != path);
@@ -212,7 +215,7 @@ impl Library {
             path: path.to_owned(),
             title: title.to_owned(),
             kind,
-            created_at: Utc::now(),
+            created_at,
             duration_ms,
             size_bytes: fs::metadata(path)?.len(),
             favorite: false,
@@ -359,9 +362,8 @@ impl Library {
         }
         let made = fs::metadata(path)?.modified()?;
         let title = path.file_stem().unwrap_or_default().to_string_lossy();
-        let id = self.add(path, kind, &title, duration_ms)?.id;
-        self.get_mut(id)?.created_at = made.into();
-        self.save()
+        self.insert(path, kind, &title, duration_ms, false, made.into())?;
+        Ok(())
     }
 
     /// Stops listing files that openclip didn't make. Earlier versions took any video called
@@ -379,6 +381,10 @@ impl Library {
     #[cfg(test)]
     pub(crate) fn pretend_size(&mut self, bytes: u64) {
         self.index.recordings.iter_mut().for_each(|r| r.size_bytes = bytes);
+    }
+
+    pub fn lists(&self, path: &Path) -> bool {
+        self.index.recordings.iter().any(|r| r.path == path)
     }
 
     pub fn knows(&self, id: u64) -> bool {
@@ -452,11 +458,13 @@ fn read_name(path: &Path) -> Option<(Kind, &str)> {
 
 /// What to delete from `list`, which is newest first, to get the highlights under `limit`, or
 /// everything else: oldest first, never a favorite, and never the newest, so a save can't delete what
-/// it just made. Highlights that nobody has said they want go before the others.
+/// it just made. That is the last one listed too, because the clock may have been wrong. Highlights that nobody has said they want go before the others.
 pub fn cleanup_plan(list: &[Recording], limit: u64, highlights: bool) -> Vec<&Recording> {
     let of_kind: Vec<_> = list.iter().filter(|r| r.is_highlight() == highlights).collect();
     let mut total: u64 = of_kind.iter().map(|r| r.size_bytes).sum();
-    let mut order: Vec<_> = of_kind.into_iter().skip(1).rev().filter(|r| !r.favorite).collect();
+    let last = of_kind.iter().map(|r| r.id).max();
+    let may_go = |r: &&Recording| !r.favorite && Some(r.id) != last;
+    let mut order: Vec<_> = of_kind.into_iter().skip(1).rev().filter(may_go).collect();
     order.sort_by_key(|r| !r.undecided);
     order.retain(|r| {
         let goes = total > limit;
@@ -494,6 +502,16 @@ mod tests {
         let lib = Library::open(&dir.path().join("library.json")).unwrap();
         let r = &lib.list()[0];
         assert_eq!((r.title.as_str(), r.favorite, r.size_bytes), ("Ace", true, 10));
+    }
+
+    #[test]
+    fn a_wrong_clock_does_not_cost_the_clip_that_was_just_saved() {
+        let (dir, mut lib) = library();
+        add(&dir, &mut lib, "a.mp4", 10);
+        add(&dir, &mut lib, "b.mp4", 10);
+        let new = add(&dir, &mut lib, "c.mp4", 10);
+        lib.get_mut(new).unwrap().created_at = DateTime::UNIX_EPOCH;
+        assert!(!lib.cleanup_plan(1, false).contains(&new));
     }
 
     #[test]

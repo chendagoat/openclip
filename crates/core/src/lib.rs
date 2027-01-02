@@ -9,6 +9,7 @@ pub mod highlights;
 pub mod library;
 pub mod media;
 mod moving;
+pub mod names;
 pub mod settings;
 pub mod shrink;
 pub mod steam;
@@ -56,6 +57,8 @@ pub enum Error {
     Cancelled,
     #[error("{0}")]
     Recorder(Box<dyn std::error::Error + Send + Sync>),
+    #[error("there's no game to record yet; fullscreen games are found by themselves")]
+    NoGame,
     #[error("the recorder is still starting")]
     NotReady,
 }
