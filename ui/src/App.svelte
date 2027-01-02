@@ -15,6 +15,7 @@
   import GameNotice from "./GameNotice.svelte";
   import GameOffer from "./GameOffer.svelte";
   import GamesPage from "./GamesPage.svelte";
+  import { beside, readShelf, reloads } from "./library";
   import Keys from "./Keys.svelte";
   import Menu, { type Item } from "./Menu.svelte";
   import Player from "./Player.svelte";
@@ -39,7 +40,9 @@
 
   // Raw, so it is only ever replaced: following every field of thousands of recordings takes long.
   let snap = $state.raw<Snapshot>();
-  let view = $state<Shelf | "games" | "cloud" | "settings">("all");
+  let view = $state<Shelf | "games" | "cloud" | "settings">(
+    readShelf(localStorage.getItem("shelf"), shelves.map((s) => s.id)),
+  );
   let openId = $state<number>();
   let cuts = $state(0);
   let touring = $state(false);
@@ -60,11 +63,14 @@
   let putOff = $state.raw<PutOff>({});
   /** The player wants to answer now whether the limits may delete. */
   let deciding = $state(false);
-  let largest = $state(false);
+  let largest = $state(localStorage.getItem("sort") === "largest");
   let deleting = $state(false);
   let renamingId = $state<number>();
   let sought = $state("");
   let only = $state<string>();
+  let marked = $state(false);
+  /** What was listed when the player opened, to go through with it. Stays when a star comes off. */
+  let line = $state.raw<number[]>([]);
   let searchField = $state<HTMLInputElement>();
   let settingsField = $state<HTMLInputElement>();
   /** How many recordings are laid out. More follow as they come into reach. */
@@ -81,7 +87,11 @@
   const played = $derived(gamesIn(shelved));
   /** The chosen game, unless there is nothing of it on this shelf. */
   const game = $derived(played.length > 1 && played.some((g) => g.name === only) ? only : undefined);
-  const found = $derived(find(game ? shelved.filter((r) => r.game === game) : shelved, sought));
+  const ofGame = $derived(game ? shelved.filter((r) => r.game === game) : shelved);
+  const marks = $derived(ofGame.filter((r) => r.highlight));
+  /** Only highlights, unless there are none here. */
+  const picked = $derived(marked && marks.length > 0);
+  const found = $derived(find(picked ? marks : ofGame, sought));
   const shown = $derived(largest ? largestFirst(found) : found);
   const days = $derived(
     largest && shown.length
@@ -90,6 +100,8 @@
   );
   const order = $derived(new Map(shown.slice(0, 13).map((r, i) => [r.id, i])));
   const open = $derived(recordings.find((r) => r.id === openId));
+  const there = $derived(new Set(recordings.map((r) => r.id)));
+  const sides = $derived(openId === undefined ? {} : beside(line, openId, there));
   const pointedAt = $derived(recordings.find((r) => r.id === menu?.id));
   const full = $derived(
     snap?.settings.storage_limit_gb
@@ -154,6 +166,7 @@
     largest = true;
     sought = "";
     only = undefined;
+    marked = false;
     show("all");
   }
 
@@ -179,6 +192,7 @@
   }
 
   async function onkeydown(e: KeyboardEvent) {
+    if (reloads(e)) return e.preventDefault();
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "f") return;
     e.preventDefault(); // the browser's own search knows nothing of what isn't laid out
     if (document.querySelector("dialog[open]")) return;
@@ -197,10 +211,14 @@
   }
 
   function say(next: NonNullable<typeof toast>) {
-    clearTimeout(toastTimer);
     toast = next;
-    toastTimer = setTimeout(() => (toast = undefined), next.bad ? 9000 : 5000);
+    fade();
   }
+  function fade() {
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = undefined), toast?.bad ? 9000 : 5000);
+  }
+  const stay = () => clearTimeout(toastTimer);
 
   /** Runs a request, says why if it fails, and reports whether it worked. */
   async function attempt(request: () => Promise<unknown>): Promise<boolean> {
@@ -275,12 +293,13 @@
 
   function choices(r: Recording): Item[] {
     return [
-      { name: "Watch", run: () => watch(r.id) },
+      { name: "Watch", keys: "Enter", run: () => watch(r.id) },
       {
         name: r.favorite ? "Remove from favorites" : "Add to favorites",
+        keys: "F",
         run: () => attempt(() => api.setFavorite(r.id, !r.favorite)),
       },
-      { name: "Rename", run: () => (renamingId = r.id) },
+      { name: "Rename", keys: "F2", run: () => (renamingId = r.id) },
       {
         name: "Copy for Discord",
         disabled:
@@ -289,10 +308,10 @@
           !discord(r.duration_ms, r.size_bytes, false, snap.settings.discord_limit_mb).fits,
         run: () => copyForDiscord(r.id, whole(r)),
       },
-      { name: "Copy file", run: () => copyFile(r.id, whole(r)) },
+      { name: "Copy file", keys: "C", run: () => copyFile(r.id, whole(r)) },
       { name: "Show in folder", run: () => attempt(() => api.showRecording(r.id)) },
       ...backUp(r),
-      { name: "Delete", apart: true, stay: true, run: () => (deleting = true) },
+      { name: "Delete", keys: "Delete", apart: true, stay: true, run: () => (deleting = true) },
     ];
   }
 
@@ -304,13 +323,15 @@
       await attempt(() => api.rename(r.id, title));
   }
 
-  function deleted(gone: Recording) {
-    openId = undefined;
+  /** `next` takes its place if it was open. */
+  function deleted(gone: Recording, next?: number) {
+    if (openId === gone.id) openId = next;
     say({ text: "Deleted", note: `${size(gone.size_bytes)} freed` });
   }
 
   function watch(id: number) {
     toast = undefined;
+    if (openId === undefined || !line.includes(id)) line = shown.map((r) => r.id);
     openId = id;
   }
 
@@ -377,7 +398,10 @@
       <Recorder {snap} {cuts} {attempt} />
       <nav aria-label="Library">
         {#each shelves as { id, name }}
-          <button data-tour={`shelf-${id}`} aria-current={view === id ? "page" : undefined} onclick={() => show(id)}>
+          <button data-tour={`shelf-${id}`} aria-current={view === id ? "page" : undefined} onclick={() => {
+              show(id);
+              localStorage.setItem("shelf", id);
+            }}>
             {name}
             <span class="mono">{recordings.filter((r) => on(id, r)).length}</span>
           </button>
@@ -538,6 +562,7 @@
                 title={largest ? "Show the newest first" : "Show the largest first"}
                 onclick={() => {
                   largest = !largest;
+                  localStorage.setItem("sort", largest ? "largest" : "newest");
                   toTop();
                 }}
               >
@@ -546,9 +571,9 @@
               <Search label="Search recordings" bind:value={sought} bind:field={searchField} oninput={toTop} />
             {/if}
           </header>
-          {#if played.length > 1}
-            <div class="games settle" role="group" aria-label="Games">
-              {#each [undefined, ...played] as g (g?.name)}
+          {#if played.length > 1 || marks.length}
+            <div class="games settle" role="group" aria-label="Show only">
+              {#each played.length > 1 ? [undefined, ...played] : [] as g (g?.name)}
                 <button
                   aria-pressed={game === g?.name}
                   onclick={() => {
@@ -560,6 +585,17 @@
                   {#if g}<span class="mono">{g.count}</span>{/if}
                 </button>
               {/each}
+              {#if marks.length}
+                <button
+                  aria-pressed={picked}
+                  onclick={() => {
+                    marked = !picked;
+                    toTop();
+                  }}
+                >
+                  Highlights<span class="mono">{marks.length}</span>
+                </button>
+              {/if}
             </div>
           {/if}
           {#each days as day (day.key)}
@@ -582,6 +618,12 @@
                       deleting = false;
                       menu = { id: recording.id, x, y };
                     }}
+                    oncopy={() => copyFile(recording.id, whole(recording))}
+                    ondelete={(x, y) => {
+                      deleting = true;
+                      menu = { id: recording.id, x, y };
+                    }}
+                    onstartrename={() => (renamingId = recording.id)}
                     copying={copy?.id === recording.id ? copy.done : undefined}
                     renaming={renamingId === recording.id}
                     onrename={(title) => rename(recording, title)}
@@ -634,18 +676,17 @@
         oncompress={(cut) => copyForDiscord(open.id, cut)}
         oncopy={(cut) => copyFile(open.id, cut)}
         {attempt}
-        onsaved={async (clip, from) => {
+        onsaved={async (clip) => {
           await refresh();
-          const here = openId === from; // or the player has gone on to something else
-          if (here) watch(clip.id);
-          await tick(); // the new clip opens first, so the message lands on top of it
           say({
             text: "Saved as a new clip",
             note: duration(clip.duration_ms),
-            action: here ? undefined : { name: "Watch", run: () => watch(clip.id) },
+            action: { name: "Watch", run: () => watch(clip.id) },
           });
         }}
         ondeleted={deleted}
+        {...sides}
+        ongo={(id) => (openId = id)}
         onclose={() => (openId = undefined)}
         {message}
       />
@@ -663,8 +704,9 @@
         onkeep={() => (menu = undefined)}
         ongo={async () => {
           const it = r; // it leaves the list before the answer comes
+          const mine = menu; // and another one may be open by then
           const gone = await attempt(() => api.remove(it.id));
-          menu = undefined;
+          if (menu === mine) menu = undefined;
           if (gone) deleted(it);
         }}
       />
@@ -733,7 +775,7 @@
 {#snippet message()}
 {#if toast}
   {#key toast}
-    <div class={["toast", { over: open }]} role="alert" popover="manual" {@attach (el) => el.showPopover()}>
+    <div class={["toast", { over: open }]} role="alert" popover="manual" onpointerenter={stay} onpointerleave={fade} onfocusin={stay} onfocusout={fade} {@attach (el) => el.showPopover()}>
       <div>
         <strong>{toast.text}</strong>
         {#if toast.note}

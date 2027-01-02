@@ -1,9 +1,11 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
+  import { onDestroy, untrack } from "svelte";
   import { api, type Recording, type Snapshot, type StoredCopy } from "./api";
   import Confirm from "./Confirm.svelte";
   import { overLimit, progressText, turnOffEffect } from "./copies";
   import { displayTitle, size } from "./format";
+  import { oneAtATime } from "./once";
   import Row from "./Row.svelte";
   import Strip from "./Strip.svelte";
 
@@ -55,22 +57,31 @@
   let problem = $state<string>();
   const PAGE = 50;
   let room = $state(PAGE);
-  let asked = 0;
   async function look() {
-    const mine = ++asked;
     try {
       const all = await api.copies();
-      if (mine === asked) [copies, problem] = [all, undefined];
+      [copies, problem] = [all, undefined];
     } catch (e) {
-      if (mine === asked) [copies, problem] = [undefined, String(e)];
+      [copies, problem] = [undefined, String(e)];
     }
   }
+  // Each look reads about every clip in the folder, which takes long on a slow one.
+  const looking = oneAtATime(look);
+  onDestroy(looking.stop);
+  const folder = $derived(x.on && x.folder);
+  const copied = $derived(x.copied);
+  // Apart from the rest, which is new with every percent of a copy.
+  const recordings = $derived(snap.recordings);
+  const known = $derived(recordings.map((r) => `${r.id}${r.favorite}${r.title}`).join());
+  let last: { folder?: typeof folder; known?: string } = {};
   // Again once something may have changed in it: another folder, another copy, another recording.
-  const changes = $derived(
-    x.on && `${x.folder} ${x.copied} ${snap.recordings.map((r) => `${r.id}${r.favorite}${r.title}`).join()}`,
-  );
   $effect(() => {
-    if (changes) look();
+    void copied;
+    const now = { folder, known };
+    if (now.folder && now.folder !== last.folder) looking.now();
+    // While clips are on their way, every one of them would ask for it.
+    else if (now.folder) looking.soon(now.known === last.known && untrack(() => x.waiting) ? 10_000 : 300);
+    last = now;
   });
   const only = $derived(copies?.filter((c) => c.here === null && !c.missing).length);
 
@@ -194,7 +205,7 @@
       {#if problem}
         <p class="first">openclip can't look at your copies now.</p>
         <p class="muted">{problem}</p>
-        <div class="buttons"><button class="button" onclick={look}>Look again</button></div>
+        <div class="buttons"><button class="button" onclick={looking.now}>Look again</button></div>
       {:else if !copies}
         <p class="first muted">Looking…</p>
       {:else}

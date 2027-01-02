@@ -1,13 +1,21 @@
 <script lang="ts">
-  let { on, onclick }: { on: boolean; onclick: () => void } = $props();
+  interface Props {
+    on: boolean;
+    /** What it is the star of. */
+    name: string;
+    /** The key that does the same. */
+    key: string;
+    onclick: () => void;
+  }
+  let { on, name, key, onclick }: Props = $props();
 </script>
 
 <button
   type="button"
   class={{ on }}
   aria-pressed={on}
-  aria-label="Favorite"
-  title="Favorites are never deleted to make room"
+  aria-label={`Favorite, ${name}`}
+  title={`Favorites are never deleted to make room. Or press ${key}`}
   {onclick}
 >
   <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">

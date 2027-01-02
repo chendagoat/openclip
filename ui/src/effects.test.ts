@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Settings, Snapshot } from "./api";
-import { around, discord, driveWarning, effects, folderEffect, forProcessor, highlightDelay, highlightLimit, lighter, lost, movedMessage, roomAsksItself, roomQuestion, spoken, warnings } from "./effects";
+import { around, discord, driveWarning, effects, folderEffect, forProcessor, highlightDelay, highlightLimit, lighter, lost, movedMessage, recorderLine, roomAsksItself, roomQuestion, spoken, warnings } from "./effects";
 
 const settings = {
   buffer_seconds: 30,
@@ -18,6 +18,20 @@ test("says when the processor records, and mentions drivers only where they can 
   const mac = forProcessor("com.apple.videotoolbox.videoencoder.h264");
   expect(mac).toContain("Record lighter");
   expect(mac).not.toContain("driver");
+});
+
+test("what the recorder is doing", () => {
+  const status = { ready: true, buffering: true, waiting: false, condition: { blind: false } };
+  const line = (more: object, held = 30_000, capture = "game") =>
+    recorderLine(
+      { problems: { engine: null }, settings: { ...settings, capture }, status: { ...status, ...more } } as Snapshot,
+      held,
+    );
+  expect(line({ buffering: false })).toBe("Off. Nothing is being held.");
+  expect(line({ waiting: true })).toBe("Ready. It starts with your next fullscreen game.");
+  expect(line({ condition: { blind: true } })).toBe("Waiting for a fullscreen game");
+  expect(line({}, 5_000)).toBe("Holding 0:05 so far");
+  expect(line({})).toBe("Holding the last 30 seconds");
 });
 
 test("lengths in words", () => {

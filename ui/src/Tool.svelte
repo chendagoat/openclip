@@ -11,17 +11,19 @@
     changed?: boolean;
     /** Whether it says so in a tooltip. */
     tip?: boolean;
+    /** Its tooltip reaches to the right, for the ones at the left edge. */
+    left?: boolean;
     /** What is drawn in it, on a square of 20 by 20. */
     children: Snippet;
   }
-  let { label, keys, changed, tip = true, children, ...rest }: Props = $props();
+  let { label, keys, changed, tip = true, left, children, ...rest }: Props = $props();
 </script>
 
 <span class="tool">
   <button type="button" class={{ changed }} aria-label={label} {...rest}>
     {@render children()}
   </button>
-  {#if tip}<span class="tip" aria-hidden="true">{label} {#if keys}<Keys {keys} />{/if}</span>{/if}
+  {#if tip}<span class={["tip", { left }]} aria-hidden="true">{label} {#if keys}<Keys {keys} />{/if}</span>{/if}
 </span>
 
 <style>
@@ -88,6 +90,10 @@
     transition:
       opacity 150ms var(--settle),
       visibility 150ms;
+  }
+  .tip.left {
+    right: auto;
+    left: 0;
   }
   /* Not while the pointer only passes by. */
   button:hover + .tip {

@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import type { Recording } from "./api";
   import { markOf } from "./copies";
+  import { cardKey, spokenCard } from "./library";
   import { clock, displayTitle, duration, size } from "./format";
   import { glow } from "./glow";
   import Star from "./Star.svelte";
@@ -16,6 +17,10 @@
     onopen: () => void;
     onfavorite: () => void;
     onmenu: (x: number, y: number) => void;
+    /** The same with the keyboard. */
+    oncopy: () => void;
+    ondelete: (x: number, y: number) => void;
+    onstartrename: () => void;
     /** How far along a copy for Discord is, from 0 to 1. */
     copying?: number;
     /** The title is being typed. */
@@ -30,6 +35,9 @@
     onopen,
     onfavorite,
     onmenu,
+    oncopy,
+    ondelete,
+    onstartrename,
     copying,
     renaming,
     onrename,
@@ -40,6 +48,20 @@
   const created = $derived(new Date(recording.created_at));
   const title = $derived(displayTitle(recording.title, created));
   const mark = $derived(markOf(recording.copy));
+  let button: HTMLButtonElement;
+
+  function onkeydown(e: KeyboardEvent) {
+    const does = cardKey(e);
+    if (!does) return;
+    e.preventDefault();
+    if (does === "star") onfavorite();
+    else if (does === "copy") oncopy();
+    else if (does === "rename") onstartrename();
+    else {
+      const at = button.getBoundingClientRect();
+      ondelete(at.left + 16, at.top + 16);
+    }
+  }
 </script>
 
 <script module lang="ts">
@@ -58,7 +80,15 @@
     onmenu(e.clientX, e.clientY);
   }}
 >
-  <button class="open lit" onclick={onopen} aria-label={`Watch ${title}`} {@attach glow}>
+  <button
+    bind:this={button}
+    class="open lit"
+    onclick={onopen}
+    {onkeydown}
+    aria-label={spokenCard(recording)}
+    aria-keyshortcuts="F F2 C Delete"
+    {@attach glow}
+  >
     <span class="frame">
       {#if picture !== "none"}
         <img
@@ -97,12 +127,14 @@
       }}
       onblur={(e) => onrename(e.currentTarget.value)}
       onkeydown={(e) => {
-        if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape") onrename();
+        if (e.key !== "Enter" && e.key !== "Escape") return;
+        e.preventDefault(); // or Enter would also open it
+        onrename(e.key === "Enter" ? e.currentTarget.value : undefined);
+        button.focus();
       }}
     />
   {/if}
-  <span class="star"><Star on={recording.favorite} onclick={onfavorite} /></span>
+  <span class="star"><Star on={recording.favorite} name={title} key="F" onclick={onfavorite} /></span>
 </article>
 
 <style>

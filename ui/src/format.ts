@@ -28,6 +28,14 @@ export function hotkey(
   return [...mods, e.code].join("+");
 }
 
+const TYPING = /^(Key.|Digit\d|Space|Enter|Tab|Backspace|Delete|Arrow.+|Minus|Equal|Bracket.+|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|Intl.+)$/;
+
+/** Whether a hotkey leaves other programs the keys they need. They no longer get the ones it uses. */
+export function allowed(keys: string): boolean {
+  const all = keys.split("+");
+  return !TYPING.test(all.at(-1)!) || all.slice(0, -1).some((mod) => mod !== "Shift");
+}
+
 /** What is printed on each key of a hotkey. */
 export function hotkeyCaps(keys: string): string[] {
   return keys.split("+").map((k) => k.replace(/^(Key|Digit)(?=.$)/, ""));

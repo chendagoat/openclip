@@ -5,23 +5,31 @@
     options: [T, string][];
     /** How to write a value set by hand that isn't one of the options. */
     other?: (value: T) => string;
-    onchange: (value: T) => void;
+    /** Gives false if it didn't work. */
+    onchange: (value: T) => unknown;
   }
   let { label, value, options, other = String, onchange }: Props = $props();
   const id = $props.id();
+  let group: HTMLElement;
   const all = $derived<[T, string][]>(
     options.some(([v]) => v === value) ? options : [...options, [value, other(value)]],
   );
+
+  async function pick(option: T) {
+    if ((await onchange(option)) !== false) return;
+    // The value is as before, so nothing else would take the mark off the one that was refused.
+    group.querySelectorAll("input").forEach((input, i) => (input.checked = all[i][0] === value));
+  }
 </script>
 
-<div role="radiogroup" aria-label={label}>
+<div bind:this={group} role="radiogroup" aria-label={label}>
   {#each all as [option, text]}
     <label>
       <input
         type="radio"
         name={id}
         checked={option === value}
-        onchange={() => onchange(option)}
+        onchange={() => pick(option)}
       />
       {text}
     </label>

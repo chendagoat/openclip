@@ -4,6 +4,8 @@
     run: () => void;
     /** What it's set to now, in a list to pick from. */
     checked?: boolean;
+    /** The key that does the same without the menu. */
+    keys?: string;
     disabled?: boolean;
     /** Kept apart from the rest by a line. */
     apart?: boolean;
@@ -94,7 +96,7 @@
   {#if question}
     {@render question()}
   {:else}
-    {#each items as { name, run, checked, disabled, apart, stay }}
+    {#each items as { name, keys, run, checked, disabled, apart, stay }}
       <button
         class={{ apart }}
         role={checked === undefined ? "menuitem" : "menuitemradio"}
@@ -106,7 +108,7 @@
           run();
         }}
       >
-        {name}
+        {name}{#if keys}<span class="mono" aria-hidden="true">{keys}</span>{/if}
       </button>
     {/each}
   {/if}
@@ -150,6 +152,13 @@
       background-color 160ms var(--settle),
       color 160ms var(--settle),
       transform 160ms var(--settle);
+  }
+  button span {
+    float: right;
+    margin-left: 24px;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 22px;
   }
   button:focus {
     background: rgba(255, 255, 255, 0.05);

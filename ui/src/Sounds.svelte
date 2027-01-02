@@ -40,12 +40,18 @@
       follow(0);
       video.muted = true; // until now it was heard as it was recorded
     }
+    function pace() {
+      // Loading goes back to the default one.
+      for (const sound of both()) sound.defaultPlaybackRate = sound.playbackRate = video.playbackRate;
+    }
+    pace();
     const sounds = both();
     const stop = new AbortController();
     const on = (target: HTMLMediaElement, names: string[], run: () => void) =>
       names.forEach((name) => target.addEventListener(name, run, { signal: stop.signal }));
     on(video, ["play", "playing", "seeked"], () => follow(0.02));
     on(video, ["pause", "seeking", "waiting", "ended"], () => ready && both().forEach((s) => s.pause()));
+    on(video, ["ratechange"], pace);
     on(video, ["timeupdate"], () => follow(0.08)); // about four times a second
     both().forEach((sound) => on(sound, ["canplay"], begin));
     both().forEach((sound) => on(sound, ["error"], onfail));

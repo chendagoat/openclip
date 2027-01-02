@@ -12,7 +12,7 @@
     /** Whether it is the limit for highlights. They don't count towards the other one. */
     highlights?: boolean;
     attempt: (request: () => Promise<unknown>) => Promise<boolean>;
-    onset: (limit: number) => Promise<unknown>;
+    onset: (limit: number) => Promise<unknown>; // false if it didn't work
   }
   let { label, value, options, highlights = false, attempt, onset }: Props = $props();
 
@@ -27,9 +27,10 @@
     asking = undefined;
     let gone: Amount | undefined;
     await attempt(async () => (gone = await api.wouldDelete(limit, highlights)));
-    if (!gone || mine !== latest) return;
+    if (mine !== latest) return;
+    if (!gone) return false;
     if (gone.count) asking = { limit, gone };
-    else await onset(limit);
+    else return onset(limit);
   }
 </script>
 

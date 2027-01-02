@@ -12,7 +12,7 @@
   const rules = $derived(snap.settings.cs2);
   const does = $derived(cs2Effects(rules, snap.settings.buffer_seconds));
   const set = (change: Partial<Cs2Rules>) =>
-    attempt(() => api.changeSettings({ cs2: { ...rules, ...change } }));
+    attempt(() => api.changeSettings({ cs2: change })); // only this one, or a quick second change undoes the first
 </script>
 
 <Row name="Kills in a row" effect={does.kills}>

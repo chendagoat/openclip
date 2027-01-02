@@ -1,5 +1,5 @@
 import type { Moved, Settings, Snapshot } from "./api";
-import { size } from "./format";
+import { duration, size } from "./format";
 
 /** What to say under the encoder's name if it runs on the processor. */
 export function forProcessor(encoder: string | null): string | undefined {
@@ -21,6 +21,17 @@ export function spoken(seconds: number): string {
   }
   const rest = minutes % 60;
   return count(Math.floor(minutes / 60), "hour") + (rest ? ` ${count(rest, "minute")}` : "");
+}
+
+/** What the recorder is doing. `held` is how much it has of the last seconds, in milliseconds. */
+export function recorderLine({ problems, status: s, settings }: Snapshot, held: number): string {
+  if (problems.engine) return "Can't record right now";
+  if (!s.ready) return "Getting ready";
+  if (!s.buffering) return "Off. Nothing is being held.";
+  if (s.waiting) return "Ready. It starts with your next fullscreen game.";
+  if (s.condition.blind && settings.capture === "game") return "Waiting for a fullscreen game";
+  if (held < settings.buffer_seconds * 1000) return `Holding ${duration(held)} so far`;
+  return `Holding the last ${spoken(settings.buffer_seconds).replace(/^1 /, "")}`;
 }
 
 export const bytesFor = (seconds: number, s: Pick<Settings, "bitrate_kbps">) =>

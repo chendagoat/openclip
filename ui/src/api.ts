@@ -159,6 +159,8 @@ export interface Snapshot {
   status: {
     ready: boolean;
     buffering: boolean;
+    /** It's on, and holds nothing until there is a game in the picture. */
+    waiting: boolean;
     session: boolean;
     buffering_since_ms: number | null;
     session_since_ms: number | null;
@@ -240,7 +242,7 @@ export const api = {
   toggleSession: () => invoke("toggle_session"),
   toggleRecorder: () => invoke("toggle_recorder"),
   /** Changes only what is given, so it can't undo a change the window hasn't heard of yet. */
-  changeSettings: (changes: Partial<Settings>) => invoke("change_settings", { changes }),
+  changeSettings: (changes: Partial<Omit<Settings, "cs2">> & { cs2?: Partial<Cs2Rules> }) => invoke("change_settings", { changes }),
   switchHighlights: (game: GameId, on: boolean) => invoke("switch_highlights", { game, on }),
   openGeode: () => invoke("open_geode"),
   closeGameNotice: () => invoke("close_game_notice"),

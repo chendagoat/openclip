@@ -1,6 +1,10 @@
 <script module lang="ts">
   /** The shape of the last video, which the next one most likely has too. */
   let lastShape = 16 / 9;
+  /** How fast they are watched, until the window closes. */
+  let lastSpeed = 1;
+  /** Cuts that weren't saved, by recording, until the window closes. */
+  const unsaved = new Map<number, Edit>();
 </script>
 
 <script lang="ts">
@@ -17,6 +21,7 @@
   import Tool from "./Tool.svelte";
   import { clampEnd, clampStart, inside, snap, soundNote, typed } from "./trim";
   import Volume from "./Volume.svelte";
+  import { faster, nextSpeed, sameEdit, type Edit } from "./watching";
 
   interface Props {
     recording: Recording;
@@ -34,9 +39,13 @@
     onlimit: (megabytes: number) => void;
     oncompress: (cut: Cut) => void;
     oncopy: (cut: Cut) => Promise<unknown>;
-    /** `from` is the recording it was cut from, unless the player is being closed. */
-    onsaved: (clip: Recording, from?: number) => void;
-    ondeleted: (recording: Recording) => void;
+    onsaved: (clip: Recording) => void;
+    /** `next` is what to show in its place, unless the player is being closed. */
+    ondeleted: (recording: Recording, next?: number) => void;
+    /** The recordings beside this one, if it was opened from a list. */
+    before?: number;
+    after?: number;
+    ongo: (id: number) => void;
     onclose: () => void;
     /** What openclip has to say, if anything. */
     message: Snippet;
@@ -55,6 +64,9 @@
     oncopy,
     onsaved,
     ondeleted,
+    before,
+    after,
+    ongo,
     onclose,
     message,
   }: Props = $props();
@@ -70,8 +82,12 @@
   const shownTitle = $derived(displayTitle(recording.title, created));
   let title = $state(untrack(() => shownTitle));
   const total = $derived(Math.max(1, recording.duration_ms));
-  let start = $state(0);
-  let end = $state(untrack(() => total));
+  const id = untrack(() => recording.id); // the player is a new one for each recording
+  const left = unsaved.get(id);
+  let start = $state(left?.start ?? 0);
+  let end = $state(left?.end ?? untrack(() => total));
+  /** A cut from earlier is back, and hasn't been undone. */
+  let back = $state(!!left);
   let now = $state(0);
   let playing = $state(false);
   /** The file that is being written. */
@@ -81,7 +97,8 @@
   let unplayable = $state(false);
   /** The game and the microphone have a sound track each. */
   let split = $state(false);
-  let levels = $state({ game: 1, microphone: 1 });
+  let levels = $state(left ? { ...left.levels } : { game: 1, microphone: 1 });
+  let speed = $state(lastSpeed);
   /** They were changed once, and are played apart from the video from then on. */
   let apart = $state(false);
   /** The handle under the pointer right now. */
@@ -124,6 +141,7 @@
     // So Space plays, rather than typing in the title.
     playButton.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
     dialog.querySelector(".name")!.scrollLeft = 0; // opening it had put the cursor at the end
+    if (start) seek(start);
     if (canTrim) api.isSplit(recording.id).then((found) => (split = found), () => {});
     const player = video;
     return () => {
@@ -137,6 +155,17 @@
   $effect(() => {
     if (!split) video.volume = levels.game;
     else if (levels.game < 1 || levels.microphone < 1) apart = true;
+  });
+
+  $effect(() => {
+    // Loading another file goes back to the default one.
+    video.defaultPlaybackRate = video.playbackRate = lastSpeed = speed;
+  });
+
+  const edit = (): Edit => ({ start, end, levels: $state.snapshot(levels) });
+  $effect(() => {
+    if (changed) unsaved.set(id, edit());
+    else unsaved.delete(id);
   });
 
   const place = () => Math.min(total, video.currentTime * 1000);
@@ -179,7 +208,8 @@
     const gaps: number[] = [];
     video.requestVideoFrameCallback(function shown(_, { mediaTime }) {
       const at = mediaTime * 1000;
-      if (playing && picture !== undefined && at > picture && gaps.length < 21) {
+      // Faster than they were recorded, some pictures are left out.
+      if (playing && video.playbackRate <= 1 && picture !== undefined && at > picture && gaps.length < 21) {
         gaps.push(at - picture);
         frame = [...gaps].sort((a, b) => a - b)[gaps.length >> 1];
       }
@@ -198,8 +228,9 @@
     else jump(now);
   }
   function jump(ms: number) {
-    jumping = true;
     next = undefined;
+    // Nothing has loaded yet, so it begins there and never says that it has arrived.
+    jumping = video.readyState > 0;
     video.currentTime = ms / 1000;
   }
   function arrived() {
@@ -268,6 +299,7 @@
   function reset() {
     [start, end] = [0, total];
     levels = { game: 1, microphone: 1 };
+    back = false;
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -282,6 +314,7 @@
     if (e.altKey || ((e.ctrlKey || e.metaKey) && !/^[cs]$/i.test(e.key))) return;
     const key = e.key.toLowerCase();
     const handle = target.dataset.handle as "start" | "end" | undefined;
+    const control = handle || target.matches(".volume input"); // has its own use for some keys
     if (key === " " && !(target instanceof HTMLButtonElement)) {
       if (!e.repeat) toggle();
     }
@@ -290,7 +323,17 @@
       const by = (key === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1000 / frame : 1);
       if (handle) move(handle, (handle === "start" ? start : end) + by * frame);
       else step(by);
-    } else if (e.repeat) return;
+    } else if (key === "j" || key === "l") seek(now + (key === "j" ? -10_000 : 10_000));
+    else if (e.repeat) return;
+    else if (key === "home" && !control) seek(start);
+    else if (key === "end" && !control) {
+      video.pause();
+      seek(end - 1);
+    } else if (key === "pageup") before !== undefined && ongo(before);
+    else if (key === "pagedown") after !== undefined && ongo(after);
+    else if (key === ">") speed = faster(speed, 1);
+    else if (key === "<") speed = faster(speed, -1);
+    else if (key === "b") star();
     else if (key === "i" && canTrim) startHere();
     else if (key === "o" && canTrim) endHere();
     else if (key === "r") reset();
@@ -305,6 +348,13 @@
     e.preventDefault();
   }
 
+  /** A click leaves the focus on its button, and Space would then press that again. */
+  function clicked(e: MouseEvent) {
+    const button = (e.target as Element).closest("button");
+    if (!e.detail || !button || button.ariaHasPopup || confirming) return; // no detail: from the keyboard
+    playButton.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+  }
+  const star = () => attempt(() => api.setFavorite(recording.id, !recording.favorite));
   function fill() {
     if (confirming) return;
     attempt(() =>
@@ -338,21 +388,29 @@
   const saveClip = () =>
     write("clip", async () => {
       if (!changed) return;
-      const from = recording.id;
+      const saving = edit();
       await attempt(async () => {
-        const clip = await api.trim(from, cut());
-        onsaved(clip, closing ? undefined : from);
+        const clip = await api.trim(id, cut());
+        if (sameEdit(saving, unsaved.get(id))) {
+          // Ready for the next cut, with the sounds as they were set. There may be no player any more.
+          unsaved.delete(id);
+          if (trimmed) [start, end, back] = [0, total, false];
+          else reset();
+        }
+        onsaved(clip);
       });
     });
 
   async function remove() {
+    const it = recording; // it leaves the list before the answer comes
+    const then = after ?? before;
     // Windows can't delete a file that is still being played.
     video.removeAttribute("src");
     video.load();
-    if (await attempt(() => api.remove(recording.id))) ondeleted(recording);
+    if (await attempt(() => api.remove(it.id))) ondeleted(it, closing ? undefined : then);
     else {
       confirming = false;
-      video.src = `${mediaUrl}/video/${recording.id}`;
+      video.src = `${mediaUrl}/video/${it.id}`;
     }
   }
 
@@ -395,6 +453,12 @@
   </div>
 {/snippet}
 
+{#snippet beside(label: string, keys: string, to: number | undefined, arrow: string)}
+  <Tool {label} {keys} left disabled={to === undefined} onclick={() => to !== undefined && ongo(to)}>
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d={arrow} /></svg>
+  </Tool>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog
   bind:this={dialog}
@@ -408,12 +472,13 @@
   }}
 >
   <!-- A dialog can't fill the screen by itself, so this does. -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
   <div
     bind:this={sheet}
     class={["sheet", { asleep: full && !awake }]}
     onpointermove={moved}
     onpointerdown={moved}
+    onclick={clicked}
   >
     <div class={["stage", { dimmed: confirming }]}>
       <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
@@ -428,6 +493,10 @@
           if (video.videoHeight) shape = lastShape = video.videoWidth / video.videoHeight;
         }}
         onseeked={arrived}
+        onemptied={() => {
+          jumping = false;
+          next = undefined;
+        }}
         onplay={() => (playing = true)}
         onpause={() => {
           playing = false;
@@ -494,7 +563,9 @@
       <div class="keep">
         <Star
           on={recording.favorite}
-          onclick={() => attempt(() => api.setFavorite(recording.id, !recording.favorite))}
+          name={shownTitle}
+          key="B"
+          onclick={star}
         />
         <span class="muted">{recording.favorite ? "Favorite, always kept" : "Favorite"}</span>
       </div>
@@ -534,6 +605,9 @@
       onpointerleave={() => (onControls = false)}
       onfocusin={() => wake()}
     >
+      {#if before !== undefined || after !== undefined}
+        {@render beside("Previous recording", "PageUp", before, "M12 5l-5 5 5 5")}
+      {/if}
       <button
         bind:this={playButton}
         class="button play"
@@ -549,6 +623,10 @@
           {/if}
         </svg>
       </button>
+
+      {#if before !== undefined || after !== undefined}
+        {@render beside("Next recording", "PageDown", after, "M8 5l5 5-5 5")}
+      {/if}
 
       <div class="track" bind:this={track}>
         <div class="rail" style:--second={percent(second * 1000)}></div>
@@ -592,6 +670,15 @@
         {:else}
           <Volume bind:this={gameVolume} kind="everything" keys="M" bind:level={levels.game} />
         {/if}
+        <Tool
+          label="Speed, only for watching"
+          keys="<+>"
+          changed={speed !== 1}
+          aria-label={`Speed ${speed}, only for watching`}
+          onclick={() => (speed = nextSpeed(speed))}
+        >
+          <span class="mono speed">{speed}x</span>
+        </Tool>
         <Tool label={full ? "Leave full screen" : "Fill the screen"} keys="F" onclick={fill}>
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path d="M4 8V4h4M12 4h4v4M16 12v4h-4M8 16H4v-4" />
@@ -604,10 +691,15 @@
       <p class="mono">{timecode(now)} <span class="muted">/ {timecode(total)}</span></p>
       <p class="plan muted">
         {#if changed}
-          {trimmed ? "The part in amber" : "This"} becomes a new clip{sound && ` (${sound})`}. This one stays as
-          it is.
+          {#if back && trimmed}
+            Your last cut is still here{sound && ` (${sound})`}. Save it as a new clip, or undo it.
+          {:else}
+            {trimmed ? "The part in amber" : "This"} becomes a new clip{sound && ` (${sound})`}. This one stays
+            as it is.
+          {/if}
         {:else if canTrim}
-          <Keys keys="I" /> starts the cut here, <Keys keys="O" /> ends it, <Keys keys="Space" /> plays.
+          <Keys keys="I" /> starts the cut here, <Keys keys="O" /> ends it, <Keys keys="Space" /> plays, <Keys keys="J" />
+          <Keys keys="L" /> jump 10 seconds.
         {/if}
       </p>
       {#if changed}
@@ -770,6 +862,10 @@
   .tools {
     display: flex;
     gap: 2px;
+  }
+  .speed {
+    min-width: 34px;
+    font-size: 12px;
   }
   .play {
     flex: none;

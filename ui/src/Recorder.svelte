@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, type Snapshot } from "./api";
-  import { spoken } from "./effects";
+  import { recorderLine } from "./effects";
   import { duration } from "./format";
   import { glow } from "./glow";
   import Keys from "./Keys.svelte";
@@ -21,20 +21,13 @@
   const s = $derived(snap.status);
   const length = $derived(snap.settings.buffer_seconds * 1000);
   const held = $derived(
-    s.buffering ? Math.min(length, Math.max(0, now - (s.buffering_since_ms ?? now))) : 0,
+    s.buffering && !s.waiting ? Math.min(length, Math.max(0, now - (s.buffering_since_ms ?? now))) : 0,
   );
   const lit = $derived(Math.round((held / length) * TICKS));
-  const line = $derived.by(() => {
-    if (snap.problems.engine) return "Can't record right now";
-    if (!s.ready) return "Getting ready";
-    if (!s.buffering) return "Off. Nothing is being held.";
-    if (s.condition.blind && snap.settings.capture === "game") return "Waiting for a fullscreen game";
-    if (held < length) return `Holding ${duration(held)} so far`;
-    return `Holding the last ${spoken(snap.settings.buffer_seconds).replace(/^1 /, "")}`;
-  });
+  const line = $derived(recorderLine(snap, held));
 
   $effect(() => {
-    if (!s.buffering) return;
+    if (!s.buffering || s.waiting) return;
     now = Date.now();
     // Once the strip is full, only a session still has a clock to show.
     const full = (s.buffering_since_ms ?? now) + length;
@@ -79,7 +72,7 @@
   <button
     class="button main save"
     data-tour="save"
-    disabled={!s.buffering || !!busy}
+    disabled={!s.buffering || s.waiting || !!busy}
     onclick={() => press("save", api.saveClip)}
   >
     <span>{busy === "save" ? "Saving…" : "Save clip"}</span>

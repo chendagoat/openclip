@@ -5,7 +5,7 @@
   import { limitEffect } from "./copies";
   import { effects, folderEffect, forProcessor, lighter, movedMessage } from "./effects";
   import { fits } from "./find";
-  import { duration, hotkey } from "./format";
+  import { allowed, duration, hotkey } from "./format";
   import { highlighted } from "./games";
   import Choice from "./Choice.svelte";
   import Keys from "./Keys.svelte";
@@ -122,10 +122,21 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (!listening) return;
+    // Someone on their way past with the keyboard, who doesn't want this after all.
+    if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) return stopListening();
     e.preventDefault();
+    if (e.repeat) return; // the key that began this is still held down
     if (e.key === "Escape") return stopListening();
     const keys = hotkey(e);
     if (!keys) return;
+    if (!allowed(keys)) {
+      say({
+        text: "That key is for typing",
+        note: "Other programs couldn't use it any more. Press one like F8, or hold Ctrl or Alt with it.",
+        bad: true,
+      });
+      return; // still listening
+    }
     const which = listening;
     const other = which === "clip_hotkey" ? "session_hotkey" : "clip_hotkey";
     if (keys === s[other]) {

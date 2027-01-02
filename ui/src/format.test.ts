@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { byDay, clock, displayTitle, duration, hotkey, hotkeyCaps, largestFirst, parseTime, size, timecode } from "./format";
+import { allowed, byDay, clock, displayTitle, duration, hotkey, hotkeyCaps, largestFirst, parseTime, size, timecode } from "./format";
 
 test("the largest first, and the newest of the same size", () => {
   const all = [1, 3, 3, 2].map((size_bytes, id) => ({ id, size_bytes }));
@@ -26,6 +26,13 @@ test("hotkeys wait for a real key and are readable", () => {
   const combo = hotkey({ ...none, key: "S", code: "KeyS", ctrlKey: true, shiftKey: true });
   expect(combo).toBe("Ctrl+Shift+KeyS");
   expect(hotkeyCaps(combo!)).toEqual(["Ctrl", "Shift", "S"]);
+});
+
+test("keys for typing don't become a hotkey for the whole computer", () => {
+  for (const keys of ["KeyA", "Digit1", "Shift+KeyA", "Space", "Enter", "Tab", "Shift+Tab", "Backspace", "Delete", "ArrowLeft", "Comma"])
+    expect(allowed(keys), keys).toBe(false);
+  for (const keys of ["F8", "Shift+F8", "Insert", "Pause", "Numpad1", "Ctrl+KeyS", "Alt+Enter", "Super+Digit1", "PageUp"])
+    expect(allowed(keys), keys).toBe(true);
 });
 
 test("timecodes", () => {
