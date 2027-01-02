@@ -1,6 +1,6 @@
 use crate::{
     app::{self, Action, AppState},
-    commands,
+    update,
 };
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -36,11 +36,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "save" => app::perform(app, Action::SaveClip),
             "session" => app::perform(app, Action::ToggleSession),
             "recorder" => app::perform(app, Action::ToggleRecorder),
-            "update" => {
-                if let Err(e) = commands::open_update(app.clone()) {
-                    log::warn!("could not open the update: {e}");
-                }
-            }
+            "update" => update::take(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -82,8 +78,9 @@ pub fn refresh(app: &AppHandle) {
     let _ = items.recorder.set_enabled(status.ready);
     let update = state.update.lock().unwrap().clone();
     if let Some(update) = update {
+        let _ = items.update.set_text(update.offer());
+        let _ = items.update.set_enabled(state.updating.lock().unwrap().is_none());
         if items.menu.get("update").is_none() {
-            let _ = items.update.set_text(format!("Get openclip {}", update.version));
             let _ = items.menu.insert(&items.update, 1);
         }
     }
