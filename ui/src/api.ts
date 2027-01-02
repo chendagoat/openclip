@@ -229,6 +229,8 @@ export const api = {
   openUpdate: () => invoke("open_update"),
   /** Closes openclip if it works, and opens it as the new one. */
   installUpdate: () => invoke("install_update"),
+  /** Text about openclip itself, without names, titles or folders. */
+  copyReport: () => invoke("copy_report"),
   pauseHotkeys: () => invoke("pause_hotkeys"),
   resumeHotkeys: () => invoke("resume_hotkeys"),
 };

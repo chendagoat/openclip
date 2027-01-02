@@ -3,7 +3,7 @@
 use crate::{
     app::{self, Action, AppState, Moving, Problems},
     game_reports::Connection,
-    hotkeys, presence,
+    hotkeys, journal, presence,
     update::{self, Update},
 };
 use openclip_core::{
@@ -339,8 +339,14 @@ fn offer_copy(state: &AppState, result: openclip_core::Result<PathBuf>) -> Reply
 }
 
 fn put_on_clipboard(path: &PathBuf) -> Result<(), arboard::Error> {
+    with_clipboard(|clipboard| clipboard.set().file_list(&[path]))
+}
+
+fn with_clipboard(
+    put: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
+) -> Result<(), arboard::Error> {
     let mut clipboard = arboard::Clipboard::new()?;
-    clipboard.set().file_list(&[path])?;
+    put(&mut clipboard)?;
     // On Linux what's on the clipboard is gone once the program lets go of it.
     #[cfg(target_os = "linux")]
     {
@@ -444,6 +450,17 @@ pub fn open_update(app: AppHandle) -> Reply<()> {
 #[tauri::command(async)]
 pub fn install_update(app: AppHandle) -> Reply<()> {
     update::install(&app)
+}
+
+/// Puts what openclip noted about itself on the clipboard, for the player to send to someone.
+#[tauri::command(async)]
+pub fn copy_report(state: State<AppState>) -> Reply<()> {
+    let c = &state.controller;
+    let report = journal::report(&c.status(), &c.settings(), &c.recordings(), c.library_damaged());
+    with_clipboard(|clipboard| clipboard.set_text(report)).map_err(|e| {
+        log::warn!("could not copy the report: {e}");
+        "nothing could be copied".to_owned()
+    })
 }
 
 /// While the window listens for a new hotkey, the current ones must not fire.

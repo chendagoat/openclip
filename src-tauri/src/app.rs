@@ -1,7 +1,7 @@
 use crate::{
     alert, commands,
     game_reports::{self, Event, GameReports},
-    hotkeys, install,
+    hotkeys, install, journal,
     media_server::MediaServer,
     presence, saved, tray, update,
 };
@@ -124,10 +124,15 @@ pub fn run() {
             commands::check_for_update,
             commands::open_update,
             commands::install_update,
+            commands::copy_report,
             commands::pause_hotkeys,
             commands::resume_hotkeys,
         ])
         .setup(|app| {
+            // Before anything that could go wrong.
+            if let Ok(dir) = app.path().app_log_dir() {
+                journal::keep_in(&dir);
+            }
             let data_dir = app.path().app_data_dir()?;
             let videos = app.path().video_dir().or_else(|_| app.path().home_dir())?;
             let controller = Arc::new(Controller::open(&data_dir, &videos.join("openclip"))?);

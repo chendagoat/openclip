@@ -101,6 +101,10 @@
     checking = false;
   }
 
+  async function copyReport() {
+    if (await attempt(api.copyReport)) say({ text: "Report copied", note: "Read it before you send it, if you like." });
+  }
+
   function listen(which: "clip_hotkey" | "session_hotkey") {
     listening = which;
     api.pauseHotkeys();
@@ -432,6 +436,13 @@
         />
       </Row>
     {/if}
+    <Row
+      name="Report a problem"
+      also="openclip log bug crash help error support"
+      effect="Copies what openclip noted about itself, for you to paste where you ask for help. It has no titles, file names, folders or accounts in it, and nothing is sent by itself."
+    >
+      <button class="button" onclick={copyReport}>Copy report</button>
+    </Row>
     <Row name="Tour" also="openclip help guide" effect="Points out each button again, one at a time.">
       <button class="button" onclick={onreplay}>Replay tour</button>
     </Row>
